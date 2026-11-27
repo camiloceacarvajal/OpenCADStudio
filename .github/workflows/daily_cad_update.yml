@@ -1,0 +1,38 @@
+name: Daily CAD Update & Generation
+
+on:
+  schedule:
+    - cron: '0 8 * * *' # Todos los días a las 08:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-cad:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System libraries (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxkbcommon-dev libwayland-dev libfontconfig1-dev libfreetype6-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Generar modelo CAD diario (Chile Central DWG)
+        run: |
+          cargo test --test generate_chile_central_dwg
+
+      - name: Commit y Push de actualizaciones CAD
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git status
+          git add poligono_30_chile_central.dwg
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: actualiza modelo CAD diario automático [skip ci]" && git push)

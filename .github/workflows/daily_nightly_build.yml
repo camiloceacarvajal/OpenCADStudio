@@ -1,0 +1,47 @@
+name: Daily Nightly Build
+
+on:
+  schedule:
+    - cron: '0 3 * * *' # Todos los días a las 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+  # Omitimos runner de Windows/macOS en la ejecución programada para ahorrar cuota, o usamos ubuntu-22.04 para el binario principal Linux
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System libraries (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxkbcommon-dev libwayland-dev libfontconfig1-dev libfreetype6-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilar OpenCADStudio Release
+        run: |
+          cargo build --release --locked
+
+      - name: Preparar artefactos y comprimir
+        run: |
+          mkdir -p dist_release
+          tar -czvf dist_release/OpenCADStudio-linux-nightly.tar.gz -C target/release OpenCADStudio
+
+      - name: Publicar / Actualizar Nightly Release en GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly
+          name: "OpenCADStudio Nightly Build (Automático)"
+          body: "Compilación automática diaria del programa OpenCADStudio generada por GitHub Actions."
+          prerelease: true
+          files: dist_release/OpenCADStudio-linux-nightly.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
