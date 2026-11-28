@@ -1,9 +1,9 @@
-use codec::{Document, EntityType};
+use document::{Document, EntityType};
 
-use crate::command::EntityTransform;
-use crate::scene::convert::acad_to_render::RenderEntity;
-use crate::scene::convert::tess_util::FallbackGeometry;
-use crate::scene::model::object::{GripApply, GripDef, GripMenuAction, GripMenuItem, PropSection};
+use crate::entities::transform::EntityTransform;
+use crate::display::render_entity::RenderEntity;
+use crate::display::tess_util::FallbackGeometry;
+use crate::entities::object::{GripApply, GripDef, GripMenuAction, GripMenuItem, PropSection};
 
 pub trait RenderConvertible {
     fn to_render(&self, document: &Document) -> Option<RenderEntity>;
@@ -175,13 +175,13 @@ pub fn entity_type_name(et: &EntityType) -> &str {
     match et {
         EntityType::Point(_) => "Point",
         EntityType::Line(line)
-            if codec::entities::CenterMarkAssociation::read(&line.common.extended_data)
+            if document::entities::CenterMarkAssociation::read(&line.common.extended_data)
                 .is_some() =>
         {
             "CenterMark"
         }
         EntityType::Line(line)
-            if codec::entities::CenterLineAssociation::read(&line.common.extended_data)
+            if document::entities::CenterLineAssociation::read(&line.common.extended_data)
                 .is_some() =>
         {
             "CenterLine"
@@ -291,13 +291,13 @@ macro_rules! dispatch {
 macro_rules! impl_entity_basics {
     ($T:ty) => {
         impl $crate::entities::traits::Grippable for $T {
-            fn grips(&self) -> Vec<$crate::scene::model::object::GripDef> {
+            fn grips(&self) -> Vec<$crate::entities::object::GripDef> {
                 grips(self)
             }
             fn apply_grip(
                 &mut self,
                 grip_id: usize,
-                apply: $crate::scene::model::object::GripApply,
+                apply: $crate::entities::object::GripApply,
             ) {
                 apply_grip(self, grip_id, apply);
             }
@@ -306,7 +306,7 @@ macro_rules! impl_entity_basics {
             fn geometry_properties(
                 &self,
                 _text_style_names: &[String],
-            ) -> Vec<$crate::scene::model::object::PropSection> {
+            ) -> Vec<$crate::entities::object::PropSection> {
                 properties(self)
             }
             fn apply_geom_prop(&mut self, field: &str, value: &str) {
@@ -314,7 +314,7 @@ macro_rules! impl_entity_basics {
             }
         }
         impl $crate::entities::traits::Transformable for $T {
-            fn apply_transform(&mut self, t: &$crate::command::EntityTransform) {
+            fn apply_transform(&mut self, t: &$crate::entities::transform::EntityTransform) {
                 apply_transform(self, t);
             }
         }
@@ -328,13 +328,13 @@ macro_rules! impl_entity_basics {
 macro_rules! impl_entity_basics_with_text_styles {
     ($T:ty) => {
         impl $crate::entities::traits::Grippable for $T {
-            fn grips(&self) -> Vec<$crate::scene::model::object::GripDef> {
+            fn grips(&self) -> Vec<$crate::entities::object::GripDef> {
                 grips(self)
             }
             fn apply_grip(
                 &mut self,
                 grip_id: usize,
-                apply: $crate::scene::model::object::GripApply,
+                apply: $crate::entities::object::GripApply,
             ) {
                 apply_grip(self, grip_id, apply);
             }
@@ -343,7 +343,7 @@ macro_rules! impl_entity_basics_with_text_styles {
             fn geometry_properties(
                 &self,
                 text_style_names: &[String],
-            ) -> Vec<$crate::scene::model::object::PropSection> {
+            ) -> Vec<$crate::entities::object::PropSection> {
                 properties(self, text_style_names)
             }
             fn apply_geom_prop(&mut self, field: &str, value: &str) {
@@ -351,7 +351,7 @@ macro_rules! impl_entity_basics_with_text_styles {
             }
         }
         impl $crate::entities::traits::Transformable for $T {
-            fn apply_transform(&mut self, t: &$crate::command::EntityTransform) {
+            fn apply_transform(&mut self, t: &$crate::entities::transform::EntityTransform) {
                 apply_transform(self, t);
             }
         }
@@ -550,7 +550,7 @@ impl EntityTypeOps for EntityType {
             ],
             _ => {},
         );
-        // XDATA world points follow the entity, as in opencadcodec's
+        // XDATA world points follow the entity, as in document's
         // `EntityType` transforms; the verbatim record would write the old
         // values back. Section marks / view borders stay with their view.
         if !matches!(
@@ -559,13 +559,16 @@ impl EntityTypeOps for EntityType {
         ) && self
             .common_mut()
             .extended_data
-            .apply_transform(&crate::scene::view::transform::codec_transform(t))
+            .apply_transform(&crate::entities::transform::codec_transform(t))
         {
             self.common_mut().raw_record = None;
         }
     }
 
     fn mass_props(&self) -> Option<MassProps> {
+        if let EntityType::Region(region) = self {
+            return Some(crate::entities::solid3d::region_mass_props(region));
+        }
         dispatch!(self,
             |e| Some(MassPropsCalc::mass_props(e)),
             [Circle, Arc, Line, LwPolyline, Ellipse],
@@ -593,9 +596,9 @@ impl EntityTypeOps for EntityType {
 #[cfg(test)]
 mod xdata_transform_tests {
     use super::*;
-    use codec::entities::Insert;
-    use codec::types::Vector3;
-    use codec::xdata::{ExtendedDataRecord, XDataValue};
+    use document::entities::Insert;
+    use document::types::Vector3;
+    use document::xdata::{ExtendedDataRecord, XDataValue};
     use glam::DVec3;
 
     fn insert_with_xdata() -> EntityType {

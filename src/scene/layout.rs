@@ -22,7 +22,7 @@ impl Scene {
 
     /// Create a paper-space layout. Wraps `document.add_layout` so the
     /// cached layout-name list is invalidated on insert.
-    pub fn add_layout(&mut self, name: &str) -> codec::Result<Handle> {
+    pub fn add_layout(&mut self, name: &str) -> document::Result<Handle> {
         let handle = self.document.add_layout(name)?;
         // Opening it fits the sheet the document made for it (placed at the
         // origin) to its page and, with LAYOUTCREATEVIEWPORT, gives it its
@@ -32,23 +32,34 @@ impl Scene {
         Ok(handle)
     }
 
+    /// Create the normal first model-content viewport for a layout without
+    /// activating it. The document mutation belongs to the caller's undo step.
+    pub fn initialize_layout_default_viewport(&mut self, layout_name: &str) {
+        if self.current_layout == layout_name {
+            self.add_layout_default_viewport(layout_name);
+            return;
+        }
+        // Viewport placement and the current-layout content list are scoped to
+        // the target sheet. Restore the view's current name directly afterward;
+        // no camera, persisted active-tab state, or selection is switched.
+        let previous = std::mem::replace(&mut self.current_layout, layout_name.to_owned());
+        self.add_layout_default_viewport(layout_name);
+        self.current_layout = previous;
+    }
+
     /// Give layout `name` the page of layout `source`: its page setup,
     /// limits and UCS, and the sheet viewport's view. It opens as it is, so
     /// it does not get the first viewport a new layout gets. The paper-space
     /// objects are copied by the caller.
     pub fn copy_layout_page(&mut self, source: &str, name: &str) {
-        let find = |document: &codec::Document, wanted: &str| {
-            document.objects.values().find_map(|object| match object {
-                ObjectType::Layout(layout) if layout.name == wanted => Some(layout.clone()),
-                _ => None,
-            })
-        };
-        let (Some(from), Some(to)) = (find(&self.document, source), find(&self.document, name))
-        else {
+        let (Some(from), Some(to)) = (
+            layout_named(&self.document, source),
+            layout_named(&self.document, name),
+        ) else {
             return;
         };
         if let Some(ObjectType::Layout(layout)) = self.document.objects.get_mut(&to.handle) {
-            *layout = codec::objects::Layout {
+            *layout = document::objects::Layout {
                 handle: to.handle,
                 owner: to.owner,
                 name: to.name.clone(),
@@ -84,10 +95,58 @@ impl Scene {
         if let Some(EntityType::Viewport(sheet)) = self.document.get_entity(from.viewport).cloned()
         {
             if let Some(EntityType::Viewport(target)) = self.document.get_entity_mut(to.viewport) {
-                *target = Box::new(codec::entities::Viewport {
+                **target = document::entities::Viewport {
                     common: target.common.clone(),
                     ..*sheet
-                });
+                };
+            }
+        }
+        self.unopened_layouts.remove(name);
+        self.bump_layout_epoch();
+    }
+
+    /// [`Self::copy_layout_page`] from layout `source` of another drawing
+    /// (LAYOUT Template): the page setup, limits and sheet view. The UCS,
+    /// plot view and visual style it names are that drawing's objects, so
+    /// the layout keeps its own; extension dictionary records stay behind.
+    pub fn copy_layout_page_from(
+        &mut self,
+        from_doc: &document::Document,
+        source: &str,
+        name: &str,
+    ) {
+        let (Some(from), Some(to)) = (
+            layout_named(from_doc, source),
+            layout_named(&self.document, name),
+        ) else {
+            return;
+        };
+        if let Some(ObjectType::Layout(layout)) = self.document.objects.get_mut(&to.handle) {
+            *layout = document::objects::Layout {
+                handle: to.handle,
+                owner: to.owner,
+                name: to.name.clone(),
+                tab_order: to.tab_order,
+                block_record: to.block_record,
+                viewport: to.viewport,
+                viewports: to.viewports.clone(),
+                base_ucs: to.base_ucs,
+                named_ucs: to.named_ucs,
+                reactors: to.reactors.clone(),
+                xdictionary_handle: to.xdictionary_handle,
+                plot_view_handle: to.plot_view_handle,
+                visual_style_handle: to.visual_style_handle,
+                ..from
+            };
+        }
+        if let Some(EntityType::Viewport(sheet)) = from_doc.get_entity(from.viewport).cloned() {
+            let mut sheet = *sheet;
+            rebase_viewport(&mut sheet, from_doc, &self.document, &Default::default());
+            if let Some(EntityType::Viewport(target)) = self.document.get_entity_mut(to.viewport) {
+                **target = document::entities::Viewport {
+                    common: target.common.clone(),
+                    ..sheet
+                };
             }
         }
         self.unopened_layouts.remove(name);
@@ -96,48 +155,37 @@ impl Scene {
 
     /// The paper-space objects of layout `name`, without its sheet viewport.
     pub fn layout_paper_entities(&self, name: &str) -> Vec<Handle> {
-        let Some((record, sheet)) = self.document.objects.values().find_map(|object| match object {
-            ObjectType::Layout(layout) if layout.name == name => {
-                Some((layout.block_record, layout.viewport))
-            }
-            _ => None,
-        }) else {
-            return Vec::new();
-        };
-        self.document
-            .block_records
-            .iter()
-            .find(|br| br.handle == record)
-            .map(|br| {
-                br.entity_handles
-                    .iter()
-                    .copied()
-                    .filter(|handle| *handle != sheet)
-                    .filter(|handle| {
-                        !matches!(
-                            self.document.get_entity(*handle),
-                            None | Some(EntityType::Block(_) | EntityType::BlockEnd(_))
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        paper_entities_of(&self.document, name)
     }
 
-    /// Rename a paper-space layout.  Updates the Layout object name in the document.
+    /// Rename a paper-space layout, including its ACAD_LAYOUT dictionary key.
     pub fn rename_layout(&mut self, old_name: &str, new_name: &str) {
+        let mut renamed = false;
         for obj in self.document.objects.values_mut() {
             if let ObjectType::Layout(l) = obj {
                 if l.name == old_name {
                     l.name = new_name.to_string();
-                    if self.unopened_layouts.remove(old_name) {
-                        self.unopened_layouts.insert(new_name.to_string());
-                    }
-                    self.bump_layout_epoch();
-                    return;
+                    renamed = true;
+                    break;
                 }
             }
         }
+        if !renamed {
+            return;
+        }
+        if self.unopened_layouts.remove(old_name) {
+            self.unopened_layouts.insert(new_name.to_string());
+        }
+        let dictionary = self.document.header.acad_layout_dict_handle;
+        if let Some(ObjectType::Dictionary(dictionary)) = self.document.objects.get_mut(&dictionary)
+        {
+            for (key, _) in dictionary.entries.iter_mut() {
+                if *key == old_name {
+                    *key = new_name.to_string();
+                }
+            }
+        }
+        self.bump_layout_epoch();
     }
 
     /// Delete a paper-space layout and all entities owned by it.
@@ -290,7 +338,7 @@ impl Scene {
                 .get(active)
                 .map(|t| (t.render_mode, t.grid_on, t.snap_on))
                 .unwrap_or((
-                    codec::entities::ViewportRenderMode::Wireframe2D,
+                    document::entities::ViewportRenderMode::Wireframe2D,
                     false,
                     false,
                 ))
@@ -425,7 +473,7 @@ impl Scene {
                 height: 1.0,
             },
             camera: self.camera.borrow().clone(),
-            render_mode: codec::entities::ViewportRenderMode::Wireframe2D,
+            render_mode: document::entities::ViewportRenderMode::Wireframe2D,
             grid_on: false,
             snap_on: false,
         });
@@ -516,6 +564,30 @@ impl Scene {
             .collect()
     }
 
+    /// Pixel rect of the Model pane under `cursor` (canvas-relative), for
+    /// the hover outline. `None` outside Model, with a single pane (nothing to
+    /// tell apart), or when the cursor is off every pane, e.g. on a divider.
+    pub fn hovered_model_pane_px(
+        &self,
+        vw: f32,
+        vh: f32,
+        cursor: Option<iced::Point>,
+    ) -> Option<iced::Rectangle> {
+        if self.current_layout != "Model" || vw < 1.0 || vh < 1.0 {
+            return None;
+        }
+        let cursor = cursor?;
+        let regions = self.model_panes.layout().pane_regions(
+            TILE_DIVIDER_PX,
+            self.model_pane_min_px(),
+            iced::Size::new(vw, vh),
+        );
+        if regions.len() < 2 {
+            return None;
+        }
+        regions.values().find(|r| r.contains(cursor)).copied()
+    }
+
     /// Top-left pixel corner of Model pane `idx` within a `(vw, vh)` canvas,
     /// derived from the `pane_grid` layout (so it matches the rendered pane).
     pub fn pane_origin_px(&self, idx: usize, vw: f32, vh: f32) -> iced::Point {
@@ -581,7 +653,6 @@ impl Scene {
     /// (clipped to its rectangle) in paper space. Derived from the same
     /// `active_viewports` enumeration the renderer uses, so the grid overlay can
     /// never drift from the views actually on screen (issue #121). The grid
-
     pub fn active_model_tile_bounds(&self, vw: f32, vh: f32) -> iced::Rectangle {
         if self.current_layout != "Model" {
             return iced::Rectangle {
@@ -627,7 +698,7 @@ fn config_from_rects(
     let eps = 1e-3;
     // Try a vertical cut: a boundary x where every rect is wholly left or right.
     let mut cuts: Vec<f32> = items.iter().map(|(_, r)| r.x + r.width).collect();
-    cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    cuts.sort_by(|a, b| a.total_cmp(b));
     for &x in &cuts {
         if x <= region.x + eps || x >= region.x + region.width - eps {
             continue;
@@ -663,7 +734,7 @@ fn config_from_rects(
     }
     // Try a horizontal cut: a boundary y where every rect is wholly above/below.
     let mut cuts: Vec<f32> = items.iter().map(|(_, r)| r.y + r.height).collect();
-    cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    cuts.sort_by(|a, b| a.total_cmp(b));
     for &y in &cuts {
         if y <= region.y + eps || y >= region.y + region.height - eps {
             continue;
@@ -710,7 +781,7 @@ fn config_from_rects(
 #[cfg(test)]
 mod copy_layout_page_tests {
     use super::*;
-    use codec::objects::{Dictionary, XRecord};
+    use document::objects::{Dictionary, XRecord};
 
     fn layout_xdict(scene: &Scene, name: &str) -> (Handle, Option<Handle>) {
         scene
@@ -778,4 +849,68 @@ mod copy_layout_page_tests {
         assert_eq!(rec.owner, xdict);
         assert_eq!(layout_xdict(&scene, "Sheet").1, Some(root_h));
     }
+}
+
+/// The paper-space objects of layout `name` of `document`, without its
+/// sheet viewport.
+pub(crate) fn paper_entities_of(document: &document::Document, name: &str) -> Vec<Handle> {
+    let Some(layout) = layout_named(document, name) else {
+        return Vec::new();
+    };
+    document
+        .block_records
+        .iter()
+        .find(|br| br.handle == layout.block_record)
+        .map(|br| {
+            br.entity_handles
+                .iter()
+                .copied()
+                .filter(|handle| *handle != layout.viewport)
+                .filter(|handle| {
+                    !matches!(
+                        document.get_entity(*handle),
+                        None | Some(EntityType::Block(_) | EntityType::BlockEnd(_))
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The layout object called `name`.
+fn layout_named(document: &document::Document, name: &str) -> Option<document::objects::Layout> {
+    document.objects.values().find_map(|object| match object {
+        ObjectType::Layout(layout) if layout.name == name => Some(layout.clone()),
+        _ => None,
+    })
+}
+
+/// Points viewport `vp`, read from drawing `from`, at the objects of drawing
+/// `to`: its frozen layers by name (a layer `to` lacks is dropped), its clip
+/// boundary through `entities` (old handle to new), and its UCS, background,
+/// shade plot, visual style and sun cleared, as `from` holds those.
+pub(crate) fn rebase_viewport(
+    vp: &mut document::entities::Viewport,
+    from: &document::Document,
+    to: &document::Document,
+    entities: &rustc_hash::FxHashMap<Handle, Handle>,
+) {
+    vp.frozen_layers = vp
+        .frozen_layers
+        .iter()
+        .filter_map(|handle| {
+            let name = &from.layers.iter().find(|layer| layer.handle == *handle)?.name;
+            to.layers.get(name).map(|layer| layer.handle)
+        })
+        .collect();
+    vp.clip_boundary_handle = entities
+        .get(&vp.clip_boundary_handle)
+        .copied()
+        .unwrap_or(Handle::NULL);
+    vp.ucs_handle = Handle::NULL;
+    vp.base_ucs_handle = Handle::NULL;
+    vp.background_handle = Handle::NULL;
+    vp.shade_plot_handle = Handle::NULL;
+    vp.visual_style_handle = Handle::NULL;
+    vp.sun_handle = Handle::NULL;
 }

@@ -1,31 +1,37 @@
 use crate::t;
-use codec::{entities::Line, Entity};
+use document::{entities::Line, Entity};
 
-use crate::command::EntityTransform;
 use crate::entities::common::{
     center_grip, edit_prop as edit, format_direction, format_length, oriented_triangle_grip,
     parse_f64, ro_prop as ro, square_grip,
 };
 use crate::entities::traits::RenderConvertible;
-use crate::scene::convert::acad_to_render::{extrusion_wall_tris, RenderEntity, RenderObject};
-use crate::scene::model::object::{GripApply, GripDef, PropSection};
-use crate::scene::model::wire_model::TangentGeom;
+use crate::entities::transform::EntityTransform;
+use crate::display::render_entity::{extrusion_wall_tris, RenderEntity, RenderObject};
+use crate::entities::object::{GripApply, GripDef, PropSection};
+use crate::display::wire_model::TangentGeom;
 
 fn to_render(line: &Line) -> RenderEntity {
     if let Some(association) =
-        codec::entities::CenterMarkAssociation::read(&line.common.extended_data)
+        document::entities::CenterMarkAssociation::read(&line.common.extended_data)
     {
         // As the stored block lines: the cross (and the detached badge) is
         // Continuous, and each extension is a line of its own in the object's
         // linetype, running along the mark's axes and aligned at its ends as
         // a single line is.
-        let axes = crate::scene::centermark::dvec(association.plane_x)
-            + crate::scene::centermark::dvec(association.plane_y);
-        let segments: Vec<_> = crate::scene::centermark::render_segments(&association)
+        let axes = crate::entities::centermark::dvec(association.plane_x)
+            + crate::entities::centermark::dvec(association.plane_y);
+        let segments: Vec<_> = crate::entities::centermark::render_segments(&association)
             .into_iter()
-            .map(|[a, b]| if (b - a).dot(axes) < 0.0 { [b, a] } else { [a, b] })
+            .map(|[a, b]| {
+                if (b - a).dot(axes) < 0.0 {
+                    [b, a]
+                } else {
+                    [a, b]
+                }
+            })
             .collect();
-        let extensions = 2..crate::scene::centermark::mark_segments(&association).len();
+        let extensions = 2..crate::entities::centermark::mark_segments(&association).len();
         let mut points = Vec::with_capacity(segments.len() * 3);
         let mut solid = Vec::with_capacity(segments.len() * 3);
         let mut key_vertices = Vec::with_capacity(segments.len() * 2 + 1);
@@ -56,7 +62,7 @@ fn to_render(line: &Line) -> RenderEntity {
                 ],
             });
         }
-        let center = crate::scene::centermark::dvec(association.center);
+        let center = crate::entities::centermark::dvec(association.center);
         key_vertices.push([center.x, center.y, center.z]);
         return RenderEntity {
             pick_tris: Vec::new(),
@@ -130,10 +136,10 @@ fn to_render(line: &Line) -> RenderEntity {
 
 fn grips(line: &Line) -> Vec<GripDef> {
     if let Some(association) =
-        codec::entities::CenterMarkAssociation::read(&line.common.extended_data)
+        document::entities::CenterMarkAssociation::read(&line.common.extended_data)
     {
-        let center = crate::scene::centermark::dvec(association.center);
-        let directions = crate::scene::centermark::mark_directions(&association);
+        let center = crate::entities::centermark::dvec(association.center);
+        let directions = crate::entities::centermark::mark_directions(&association);
         let mut result = vec![center_grip(0, center)];
         let extension_start = association.cross_size * 0.5 + association.cross_gap;
         if !association.show_extensions || association.radius <= extension_start {
@@ -161,7 +167,7 @@ fn grips(line: &Line) -> Vec<GripDef> {
     let e = glam::DVec3::new(line.end.x, line.end.y, line.end.z);
     let m = (s + e) * 0.5;
     if let Some(association) =
-        codec::entities::CenterLineAssociation::read(&line.common.extended_data)
+        document::entities::CenterLineAssociation::read(&line.common.extended_data)
     {
         let direction = (e - s).normalize_or(glam::DVec3::X);
         let base_start = s + direction * association.start_extension;
@@ -199,9 +205,9 @@ const MARK_EXTENSIONS: [(&str, &str, usize); 4] = [
 ];
 
 fn properties(line: &Line) -> Vec<PropSection> {
-    use crate::scene::model::object::{PropValue, Property};
+    use crate::entities::object::{PropValue, Property};
     if let Some(association) =
-        codec::entities::CenterMarkAssociation::read(&line.common.extended_data)
+        document::entities::CenterMarkAssociation::read(&line.common.extended_data)
     {
         let mut geometry = vec![
             Property {
@@ -234,12 +240,16 @@ fn properties(line: &Line) -> Vec<PropSection> {
             label: t!("Show extension").into_owned(),
             field: "centermark_show_extension",
             value: PropValue::Choice {
-                selected: if association.show_extensions { t!("Yes") } else { t!("No") }
-                    .into_owned(),
+                selected: if association.show_extensions {
+                    t!("Yes")
+                } else {
+                    t!("No")
+                }
+                .into_owned(),
                 options: vec![t!("Yes").into_owned(), t!("No").into_owned()],
             },
         });
-        let x = crate::scene::centermark::dvec(association.plane_x);
+        let x = crate::entities::centermark::dvec(association.plane_x);
         return vec![
             PropSection {
                 title: t!("Geometry").into_owned(),
@@ -248,27 +258,47 @@ fn properties(line: &Line) -> Vec<PropSection> {
             PropSection {
                 title: t!("Misc").into_owned(),
                 props: vec![
-                    ro(t!("Type").as_ref(), "center_type", t!("Center Mark").into_owned()),
+                    ro(
+                        t!("Type").as_ref(),
+                        "center_type",
+                        t!("Center Mark").into_owned(),
+                    ),
                     crate::entities::common::edit_angle_prop(
                         t!("Rotation").as_ref(),
                         "centermark_rotation",
                         x.y.atan2(x.x).to_degrees(),
                     ),
-                    ro(t!("Annotative").as_ref(), "annotative", t!("No").into_owned()),
+                    ro(
+                        t!("Annotative").as_ref(),
+                        "annotative",
+                        t!("No").into_owned(),
+                    ),
                 ],
             },
         ];
     }
     if let Some(association) =
-        codec::entities::CenterLineAssociation::read(&line.common.extended_data)
+        document::entities::CenterLineAssociation::read(&line.common.extended_data)
     {
         return vec![
             PropSection {
                 title: t!("Geometry").into_owned(),
                 props: vec![
-                    ro(t!("Start X").as_ref(), "start_x", format_length(line.start.x)),
-                    ro(t!("Start Y").as_ref(), "start_y", format_length(line.start.y)),
-                    ro(t!("Start Z").as_ref(), "start_z", format_length(line.start.z)),
+                    ro(
+                        t!("Start X").as_ref(),
+                        "start_x",
+                        format_length(line.start.x),
+                    ),
+                    ro(
+                        t!("Start Y").as_ref(),
+                        "start_y",
+                        format_length(line.start.y),
+                    ),
+                    ro(
+                        t!("Start Z").as_ref(),
+                        "start_z",
+                        format_length(line.start.z),
+                    ),
                     ro(t!("End X").as_ref(), "end_x", format_length(line.end.x)),
                     ro(t!("End Y").as_ref(), "end_y", format_length(line.end.y)),
                     ro(t!("End Z").as_ref(), "end_z", format_length(line.end.z)),
@@ -287,8 +317,16 @@ fn properties(line: &Line) -> Vec<PropSection> {
             PropSection {
                 title: t!("Misc").into_owned(),
                 props: vec![
-                    ro(t!("Type").as_ref(), "center_type", t!("Centerline").into_owned()),
-                    ro(t!("Annotative").as_ref(), "annotative", t!("No").into_owned()),
+                    ro(
+                        t!("Type").as_ref(),
+                        "center_type",
+                        t!("Centerline").into_owned(),
+                    ),
+                    ro(
+                        t!("Annotative").as_ref(),
+                        "annotative",
+                        t!("No").into_owned(),
+                    ),
                 ],
             },
         ];
@@ -321,7 +359,7 @@ fn properties(line: &Line) -> Vec<PropSection> {
 
 fn apply_geom_prop(line: &mut Line, field: &str, value: &str) {
     if let Some(mut association) =
-        codec::entities::CenterMarkAssociation::read(&line.common.extended_data)
+        document::entities::CenterMarkAssociation::read(&line.common.extended_data)
     {
         match field {
             "centermark_show_extension" => {
@@ -358,16 +396,16 @@ fn apply_geom_prop(line: &mut Line, field: &str, value: &str) {
                 let Some(degrees) = parse_f64(value) else {
                     return;
                 };
-                let x = crate::scene::centermark::dvec(association.plane_x)
+                let x = crate::entities::centermark::dvec(association.plane_x)
                     .normalize_or(glam::DVec3::X);
-                let y = crate::scene::centermark::dvec(association.plane_y)
+                let y = crate::entities::centermark::dvec(association.plane_y)
                     .normalize_or(glam::DVec3::Y);
                 let normal = x.cross(y).normalize_or(glam::DVec3::Z);
                 let turn = degrees.to_radians() - x.y.atan2(x.x);
                 let rotation = glam::DQuat::from_axis_angle(normal, turn);
                 let (x, y) = (rotation * x, rotation * y);
-                association.plane_x = codec::types::Vector3::new(x.x, x.y, x.z);
-                association.plane_y = codec::types::Vector3::new(y.x, y.y, y.z);
+                association.plane_x = document::types::Vector3::new(x.x, x.y, x.z);
+                association.plane_y = document::types::Vector3::new(y.x, y.y, y.z);
             }
             field => {
                 let Some((_, _, index)) = MARK_EXTENSIONS
@@ -383,14 +421,14 @@ fn apply_geom_prop(line: &mut Line, field: &str, value: &str) {
                 association.overshoots[index] = number - association.extension_length;
             }
         }
-        crate::scene::centermark::update_carrier(line, &association);
+        crate::entities::centermark::update_carrier(line, &association);
         return;
     }
     let Some(v) = parse_f64(value) else {
         return;
     };
     if let Some(mut association) =
-        codec::entities::CenterLineAssociation::read(&line.common.extended_data)
+        document::entities::CenterLineAssociation::read(&line.common.extended_data)
     {
         if !v.is_finite() || v < 0.0 {
             return;
@@ -402,13 +440,13 @@ fn apply_geom_prop(line: &mut Line, field: &str, value: &str) {
             "centerline_start_extension" => {
                 let delta = v - association.start_extension;
                 let moved = start - direction * delta;
-                line.start = codec::types::Vector3::new(moved.x, moved.y, moved.z);
+                line.start = document::types::Vector3::new(moved.x, moved.y, moved.z);
                 association.start_extension = v;
             }
             "centerline_end_extension" => {
                 let delta = v - association.end_extension;
                 let moved = end + direction * delta;
-                line.end = codec::types::Vector3::new(moved.x, moved.y, moved.z);
+                line.end = document::types::Vector3::new(moved.x, moved.y, moved.z);
                 association.end_extension = v;
             }
             _ => return,
@@ -429,16 +467,17 @@ fn apply_geom_prop(line: &mut Line, field: &str, value: &str) {
 
 fn apply_grip(line: &mut Line, grip_id: usize, apply: GripApply) {
     if let Some(mut association) =
-        codec::entities::CenterMarkAssociation::read(&line.common.extended_data)
+        document::entities::CenterMarkAssociation::read(&line.common.extended_data)
     {
-        let center = crate::scene::centermark::dvec(association.center);
-        let directions = crate::scene::centermark::mark_directions(&association);
+        let center = crate::entities::centermark::dvec(association.center);
+        let directions = crate::entities::centermark::mark_directions(&association);
         match (grip_id, apply) {
             (0, GripApply::Translate(delta)) => {
                 let moved = center + delta;
-                association.center = codec::types::Vector3::new(moved.x, moved.y, moved.z);
-                let origin = crate::scene::centermark::dvec(association.plane_origin) + delta;
-                association.plane_origin = codec::types::Vector3::new(origin.x, origin.y, origin.z);
+                association.center = document::types::Vector3::new(moved.x, moved.y, moved.z);
+                let origin = crate::entities::centermark::dvec(association.plane_origin) + delta;
+                association.plane_origin =
+                    document::types::Vector3::new(origin.x, origin.y, origin.z);
                 association.associated = false;
             }
             (id @ 1..=4, GripApply::Absolute(point)) => {
@@ -456,11 +495,11 @@ fn apply_grip(line: &mut Line, grip_id: usize, apply: GripApply) {
             }
             _ => return,
         }
-        crate::scene::centermark::update_carrier(line, &association);
+        crate::entities::centermark::update_carrier(line, &association);
         return;
     }
     if let Some(mut association) =
-        codec::entities::CenterLineAssociation::read(&line.common.extended_data)
+        document::entities::CenterLineAssociation::read(&line.common.extended_data)
     {
         let start = glam::DVec3::new(line.start.x, line.start.y, line.start.z);
         let end = glam::DVec3::new(line.end.x, line.end.y, line.end.z);
@@ -472,13 +511,13 @@ fn apply_grip(line: &mut Line, grip_id: usize, apply: GripApply) {
                 let delta = (point - base_start).dot(direction);
                 association.start_length_adjustment -= delta;
                 let moved = start + direction * delta;
-                line.start = codec::types::Vector3::new(moved.x, moved.y, moved.z);
+                line.start = document::types::Vector3::new(moved.x, moved.y, moved.z);
             }
             (1, GripApply::Absolute(point)) => {
                 let delta = (point - base_end).dot(direction);
                 association.end_length_adjustment += delta;
                 let moved = end + direction * delta;
-                line.end = codec::types::Vector3::new(moved.x, moved.y, moved.z);
+                line.end = document::types::Vector3::new(moved.x, moved.y, moved.z);
             }
             (2, GripApply::Translate(delta)) => {
                 line.start.x += delta.x;
@@ -493,13 +532,13 @@ fn apply_grip(line: &mut Line, grip_id: usize, apply: GripApply) {
                 let total = (base_start - point).dot(direction).max(0.0);
                 association.start_extension = total;
                 let moved = base_start - direction * association.start_extension;
-                line.start = codec::types::Vector3::new(moved.x, moved.y, moved.z);
+                line.start = document::types::Vector3::new(moved.x, moved.y, moved.z);
             }
             (4, GripApply::Absolute(point)) => {
                 let total = (point - base_end).dot(direction).max(0.0);
                 association.end_extension = total;
                 let moved = base_end + direction * association.end_extension;
-                line.end = codec::types::Vector3::new(moved.x, moved.y, moved.z);
+                line.end = document::types::Vector3::new(moved.x, moved.y, moved.z);
             }
             _ => return,
         }
@@ -508,22 +547,22 @@ fn apply_grip(line: &mut Line, grip_id: usize, apply: GripApply) {
     }
     match (grip_id, apply) {
         (0, GripApply::Absolute(p)) => {
-            line.start.x = p.x as f64;
-            line.start.y = p.y as f64;
-            line.start.z = p.z as f64;
+            line.start.x = p.x;
+            line.start.y = p.y;
+            line.start.z = p.z;
         }
         (1, GripApply::Absolute(p)) => {
-            line.end.x = p.x as f64;
-            line.end.y = p.y as f64;
-            line.end.z = p.z as f64;
+            line.end.x = p.x;
+            line.end.y = p.y;
+            line.end.z = p.z;
         }
         (2, GripApply::Translate(d)) => {
-            line.start.x += d.x as f64;
-            line.start.y += d.y as f64;
-            line.start.z += d.z as f64;
-            line.end.x += d.x as f64;
-            line.end.y += d.y as f64;
-            line.end.z += d.z as f64;
+            line.start.x += d.x;
+            line.start.y += d.y;
+            line.start.z += d.z;
+            line.end.x += d.x;
+            line.end.y += d.y;
+            line.end.z += d.z;
         }
         _ => {}
     }
@@ -532,28 +571,28 @@ fn apply_grip(line: &mut Line, grip_id: usize, apply: GripApply) {
 fn apply_plain_transform(line: &mut Line, t: &EntityTransform) {
     match t {
         EntityTransform::Translate(d) => {
-            line.translate(codec::types::Vector3::new(d.x, d.y, d.z));
+            line.translate(document::types::Vector3::new(d.x, d.y, d.z));
         }
         EntityTransform::Rotate {
             center,
             axis,
             angle_rad,
         } => {
-            crate::scene::view::transform::apply_standard_transform(
+            crate::entities::transform::apply_standard_transform(
                 line, *center, *axis, *angle_rad,
             );
         }
         EntityTransform::Scale { center, factor } => {
-            crate::scene::view::transform::apply_standard_scale(line, *center, *factor);
+            crate::entities::transform::apply_standard_scale(line, *center, *factor);
         }
         EntityTransform::Mirror {
             p1,
             p2,
             working_normal,
         } => {
-            codec::Entity::apply_transform(
+            document::Entity::apply_transform(
                 line,
-                &crate::scene::view::transform::reflection_about_working_line(
+                &crate::entities::transform::reflection_about_working_line(
                     *p1,
                     *p2,
                     *working_normal,
@@ -561,34 +600,34 @@ fn apply_plain_transform(line: &mut Line, t: &EntityTransform) {
             );
         }
         EntityTransform::Affine(transform) => {
-            codec::Entity::apply_transform(line, transform);
+            document::Entity::apply_transform(line, transform);
         }
     }
 }
 
 fn apply_transform(line: &mut Line, t: &EntityTransform) {
     if let Some(mut association) =
-        codec::entities::CenterMarkAssociation::read(&line.common.extended_data)
+        document::entities::CenterMarkAssociation::read(&line.common.extended_data)
     {
         if let EntityTransform::Translate(delta) = t {
-            let center = crate::scene::centermark::dvec(association.center) + *delta;
-            association.center = codec::types::Vector3::new(center.x, center.y, center.z);
-            let origin = crate::scene::centermark::dvec(association.plane_origin) + *delta;
-            association.plane_origin = codec::types::Vector3::new(origin.x, origin.y, origin.z);
+            let center = crate::entities::centermark::dvec(association.center) + *delta;
+            association.center = document::types::Vector3::new(center.x, center.y, center.z);
+            let origin = crate::entities::centermark::dvec(association.plane_origin) + *delta;
+            association.plane_origin = document::types::Vector3::new(origin.x, origin.y, origin.z);
             association.associated = false;
-            crate::scene::centermark::update_carrier(line, &association);
+            crate::entities::centermark::update_carrier(line, &association);
             return;
         }
-        let center = crate::scene::centermark::dvec(association.center);
-        let x = crate::scene::centermark::dvec(association.plane_x).normalize_or(glam::DVec3::X);
-        let y = crate::scene::centermark::dvec(association.plane_y).normalize_or(glam::DVec3::Y);
+        let center = crate::entities::centermark::dvec(association.center);
+        let x = crate::entities::centermark::dvec(association.plane_x).normalize_or(glam::DVec3::X);
+        let y = crate::entities::centermark::dvec(association.plane_y).normalize_or(glam::DVec3::Y);
         let mut x_basis = Line::from_points(
-            codec::types::Vector3::new(center.x, center.y, center.z),
-            codec::types::Vector3::new(center.x + x.x, center.y + x.y, center.z + x.z),
+            document::types::Vector3::new(center.x, center.y, center.z),
+            document::types::Vector3::new(center.x + x.x, center.y + x.y, center.z + x.z),
         );
         let mut y_basis = Line::from_points(
-            codec::types::Vector3::new(center.x, center.y, center.z),
-            codec::types::Vector3::new(center.x + y.x, center.y + y.y, center.z + y.z),
+            document::types::Vector3::new(center.x, center.y, center.z),
+            document::types::Vector3::new(center.x + y.x, center.y + y.y, center.z + y.z),
         );
         apply_plain_transform(&mut x_basis, t);
         apply_plain_transform(&mut y_basis, t);
@@ -596,14 +635,14 @@ fn apply_transform(line: &mut Line, t: &EntityTransform) {
         let moved_x = glam::DVec3::new(x_basis.end.x, x_basis.end.y, x_basis.end.z) - moved;
         let moved_y = glam::DVec3::new(y_basis.end.x, y_basis.end.y, y_basis.end.z) - moved;
         let scale = ((moved_x.length() + moved_y.length()) * 0.5).max(1.0e-12);
-        association.center = codec::types::Vector3::new(moved.x, moved.y, moved.z);
+        association.center = document::types::Vector3::new(moved.x, moved.y, moved.z);
         association.plane_origin = association.center;
-        association.plane_x = codec::types::Vector3::new(
+        association.plane_x = document::types::Vector3::new(
             moved_x.normalize_or(x).x,
             moved_x.normalize_or(x).y,
             moved_x.normalize_or(x).z,
         );
-        association.plane_y = codec::types::Vector3::new(
+        association.plane_y = document::types::Vector3::new(
             moved_y.normalize_or(y).x,
             moved_y.normalize_or(y).y,
             moved_y.normalize_or(y).z,
@@ -620,11 +659,11 @@ fn apply_transform(line: &mut Line, t: &EntityTransform) {
             *value *= scale;
         }
         association.associated = false;
-        crate::scene::centermark::update_carrier(line, &association);
+        crate::entities::centermark::update_carrier(line, &association);
         return;
     }
     if let Some(mut association) =
-        codec::entities::CenterLineAssociation::read(&line.common.extended_data)
+        document::entities::CenterLineAssociation::read(&line.common.extended_data)
     {
         association.associated = false;
         association.write(&mut line.common.extended_data);
@@ -633,7 +672,7 @@ fn apply_transform(line: &mut Line, t: &EntityTransform) {
 }
 
 impl RenderConvertible for Line {
-    fn to_render(&self, _document: &codec::Document) -> Option<RenderEntity> {
+    fn to_render(&self, _document: &document::Document) -> Option<RenderEntity> {
         Some(to_render(self))
     }
 }
@@ -645,10 +684,10 @@ impl crate::entities::traits::Grippable for Line {
     fn apply_grip(&mut self, grip_id: usize, apply: GripApply) {
         apply_grip(self, grip_id, apply);
     }
-    fn grip_menu(&self, grip_id: usize) -> Vec<crate::scene::model::object::GripMenuItem> {
-        use crate::scene::model::object::{GripMenuAction, GripMenuItem};
-        if codec::entities::CenterMarkAssociation::read(&self.common.extended_data).is_some()
-            || codec::entities::CenterLineAssociation::read(&self.common.extended_data).is_some()
+    fn grip_menu(&self, grip_id: usize) -> Vec<crate::entities::object::GripMenuItem> {
+        use crate::entities::object::{GripMenuAction, GripMenuItem};
+        if document::entities::CenterMarkAssociation::read(&self.common.extended_data).is_some()
+            || document::entities::CenterLineAssociation::read(&self.common.extended_data).is_some()
         {
             return vec![GripMenuItem {
                 label: "Stretch",
@@ -676,7 +715,7 @@ impl crate::entities::traits::Grippable for Line {
     fn apply_grip_menu(
         &mut self,
         _grip_id: usize,
-        _action: crate::scene::model::object::GripMenuAction,
+        _action: crate::entities::object::GripMenuAction,
     ) {
         // Lengthen needs a follow-up distance — handled by
         // `apply_grip_menu_value`.
@@ -685,9 +724,9 @@ impl crate::entities::traits::Grippable for Line {
     fn grip_menu_value_prompt(
         &self,
         _grip_id: usize,
-        action: crate::scene::model::object::GripMenuAction,
+        action: crate::entities::object::GripMenuAction,
     ) -> Option<&'static str> {
-        use crate::scene::model::object::GripMenuAction as A;
+        use crate::entities::object::GripMenuAction as A;
         match action {
             A::Lengthen => Some("Distance"),
             _ => None,
@@ -697,10 +736,10 @@ impl crate::entities::traits::Grippable for Line {
     fn grip_menu_point_value(
         &self,
         grip_id: usize,
-        action: crate::scene::model::object::GripMenuAction,
+        action: crate::entities::object::GripMenuAction,
         point: glam::DVec3,
     ) -> Option<f64> {
-        use crate::scene::model::object::GripMenuAction as A;
+        use crate::entities::object::GripMenuAction as A;
         if !matches!(action, A::Lengthen) {
             return None;
         }
@@ -725,10 +764,10 @@ impl crate::entities::traits::Grippable for Line {
     fn apply_grip_menu_value(
         &mut self,
         grip_id: usize,
-        action: crate::scene::model::object::GripMenuAction,
+        action: crate::entities::object::GripMenuAction,
         value: f64,
     ) {
-        use crate::scene::model::object::GripMenuAction as A;
+        use crate::entities::object::GripMenuAction as A;
         if !matches!(action, A::Lengthen) {
             return;
         }
@@ -773,7 +812,7 @@ impl crate::entities::traits::Transformable for Line {
     }
 }
 
-impl crate::entities::traits::MassPropsCalc for codec::entities::Line {
+impl crate::entities::traits::MassPropsCalc for document::entities::Line {
     fn mass_props(&self) -> crate::entities::traits::MassProps {
         let dx = self.end.x - self.start.x;
         let dy = self.end.y - self.start.y;

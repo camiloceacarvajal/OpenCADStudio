@@ -3,21 +3,20 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use rustc_hash::FxHashMap as HashMap;
 
 use iced::widget::tooltip::Position as TipPos;
-use iced::widget::{button, container, row, text, tooltip, Space};
+use iced::widget::{button, container, row, text, Space};
 use iced::{Background, Element, Fill, Length, Theme};
 
 use super::layout::{QatBuiltin, QatItem};
 use super::ribbon_menu::{check_row, fit_width, MenuTarget, RightPress};
 use super::widgets::{
-    combo_btn_style, layer_combo_face, make_tip, qat_split_part_style, quick_access_btn,
-    render_history_control, split_outline, tip_style, top_hist_btn_style, CENTER_LAYER_COMBO,
-    DIM_LAYER_COMBO, LAYER_COMBO_ID, MLEADER_LAYER_COMBO, PROP_COLOR_ID, PROP_LINETYPE_ID,
-    PROP_LW_ID, SMALL_ICON, TOP_HIST_GAP,
+    combo_btn_style, layer_combo_face, qat_split_part_style, quick_access_btn,
+    render_history_control, split_outline, top_hist_btn_style, CENTER_LAYER_COMBO, DIM_LAYER_COMBO,
+    LAYER_COMBO_ID, MLEADER_LAYER_COMBO, PROP_COLOR_ID, PROP_LINETYPE_ID, PROP_LW_ID, SMALL_ICON,
+    TOP_HIST_GAP,
 };
 use super::{Ribbon, REDO_HISTORY_ID, UNDO_HISTORY_ID};
 use crate::app::Message;
@@ -40,7 +39,6 @@ pub const QAT_PICKER_INPUT: &str = "qat_more_commands_input";
 const CUSTOMIZE_ICON: &str = "M6 7h12 M8.5 11.5L12 15l3.5-3.5";
 /// Starts the dropdown id of a split item's list.
 const SPLIT_PREFIX: &str = "qat:";
-const TIP_DELAY: Duration = Duration::from_millis(400);
 /// Two overlapping windows.
 const SWITCH_WINDOWS_ICON: &str = "M3 5h12v10H3z M9 9h12v10H9z";
 /// A window with a bar along its top and a side bar.
@@ -479,7 +477,8 @@ impl Ribbon {
         } else {
             crate::tr!("ribbon-menu", "show-menu-bar")
         };
-        let place = if self.layout.qat_below {
+        let below = self.layout.qat_position == super::QatPosition::BelowRibbon;
+        let place = if below {
             crate::tr!("ribbon-menu", "show-above")
         } else {
             crate::tr!("ribbon-menu", "show-below")
@@ -492,13 +491,15 @@ impl Ribbon {
             place.as_str(),
         ]));
         use crate::ui::dropdown_list::{DropdownList, DropdownRow};
-        let mut items: Vec<DropdownRow<'_, Message>> = vec![DropdownRow::header(menu_header(title))];
+        let mut items: Vec<DropdownRow<'_, Message>> =
+            vec![DropdownRow::header(menu_header(title))];
         items.extend(standard.into_iter().map(|(label, item)| {
             let checked = self.layout.qat_has(&item);
             let on_press = self
                 .can_toggle(&item)
                 .then(|| Message::RibbonQat(QatMsg::Toggle(item)));
-            let el: Element<'_, Message> = check_row(label.clone(), checked, on_press.clone()).into();
+            let el: Element<'_, Message> =
+                check_row(label.clone(), checked, on_press.clone()).into();
             if let Some(msg) = on_press {
                 DropdownRow::item(el, label, msg)
             } else {
@@ -518,19 +519,19 @@ impl Ribbon {
             menu_bar,
             mb_msg,
         ));
-        let place_el = place_row(place.clone(), self.layout.qat_below, ribbon_closed);
+        let place_el = place_row(place.clone(), below, ribbon_closed);
         if ribbon_closed {
             items.push(DropdownRow::header(place_el));
         } else {
             items.push(DropdownRow::item(
                 place_el,
                 place,
-                Message::RibbonQat(QatMsg::SetBelow(!self.layout.qat_below)),
+                Message::RibbonQat(QatMsg::SetPosition(place_after(below))),
             ));
         }
         let list = DropdownList::new(items).on_escape(Message::CloseRibbonDropdown);
         let panel = container(list)
-            .style(super::widgets::popup_panel_style)
+            .style(crate::ui::kit::menu::frame_style)
             .padding(icons::hairline())
             .width(Length::Fixed(width));
         self.place_dropdown(QAT_CUSTOMIZE_ID, panel.into(), width, win.0)
@@ -593,7 +594,7 @@ impl Ribbon {
                             .then(|| Message::RibbonQat(QatMsg::Add(candidate.item.clone())));
                         let btn = button(content)
                             .on_press_maybe(msg.clone())
-                            .style(super::widgets::popup_row_style)
+                            .style(crate::ui::kit::dropdown_row_style)
                             .width(Fill)
                             .padding(metrics::QAT_PICKER_ROW_PAD);
                         if let Some(msg) = msg {
@@ -604,15 +605,9 @@ impl Ribbon {
                     })
                     .collect()
             };
-        let list = DropdownList::with_options(
-            rows,
-            Length::Fixed(list_h),
-            Length::Fill,
-            0.0,
-            0.0,
-        )
-        .query(self.qat_query.clone())
-        .on_escape(Message::CloseRibbonDropdown);
+        let list = DropdownList::with_options(rows, Length::Fixed(list_h), Length::Fill, 0.0, 0.0)
+            .query(self.qat_query.clone())
+            .on_escape(Message::CloseRibbonDropdown);
         let panel = container(
             iced::widget::column![
                 menu_header(crate::tr!("ribbon-menu", "more-commands-title")),
@@ -621,7 +616,7 @@ impl Ribbon {
             ]
             .spacing(metrics::GAP),
         )
-        .style(super::widgets::popup_panel_style)
+        .style(crate::ui::kit::menu::frame_style)
         .width(Length::Fixed(metrics::QAT_PICKER_W));
         self.place_dropdown(QAT_CUSTOMIZE_ID, panel.into(), metrics::QAT_PICKER_W, win.0)
     }
@@ -729,14 +724,12 @@ impl Ribbon {
         .width(Length::Fixed(metrics::QAT_BUTTON))
         .height(metrics::QAT_BUTTON)
         .padding(0);
-        let face_btn = tooltip(
+        let face_btn = crate::ui::kit::tooltip_gap(
             face_btn,
-            make_tip(command_tip(&face.label, face_cmd)),
+            command_tip(&face.label, face_cmd),
             TipPos::Bottom,
-        )
-        .gap(6.0)
-        .delay(TIP_DELAY)
-        .style(tip_style);
+            crate::ui::style::ribbon_metrics::TIP_GAP,
+        );
         let arrow = button(
             container(icons::dropdown_arrow())
                 .center_x(Fill)
@@ -747,14 +740,12 @@ impl Ribbon {
         .width(Length::Fixed(metrics::QAT_SPLIT_ARROW_W))
         .height(metrics::QAT_BUTTON)
         .padding(0);
-        let arrow = tooltip(
+        let arrow = crate::ui::kit::tooltip_gap(
             arrow,
-            make_tip(crate::t!(label).replace('\n', " ")),
+            crate::t!(label).replace('\n', " "),
             TipPos::Bottom,
-        )
-        .gap(6.0)
-        .delay(TIP_DELAY)
-        .style(tip_style);
+            crate::ui::style::ribbon_metrics::TIP_GAP,
+        );
         let parts: Element<'_, Message> = row![face_btn, arrow].into();
         let parts = split_outline(parts);
         let anchor = super::keytips::quick_access_anchor(id);
@@ -779,7 +770,7 @@ impl Ribbon {
             QatBuiltin::Color => {
                 // ByLayer shows the current layer's colour, as on the ribbon.
                 let swatch = super::layer_color(&self.layer_infos, &self.active_layer)
-                    .filter(|_| self.active_color == codec::types::Color::ByLayer)
+                    .filter(|_| self.active_color == document::types::Color::ByLayer)
                     .unwrap_or_else(|| {
                         crate::ui::properties::acad_color_display(self.active_color).0
                     });
@@ -889,6 +880,21 @@ impl Ribbon {
         super::keytips::anchor_with(move || anchor, PosReport::new(id, btn))
     }
 
+    /// The Interface Settings button, right of the search box in the app's
+    /// title bar: a toolbar button that opens the popover under it.
+    pub fn interface_settings_button(&self) -> Element<'_, Message> {
+        use crate::ui::interface_settings::{InterfaceMsg, INTERFACE_SETTINGS_ID};
+        let open = self.open_dropdown.as_deref() == Some(INTERFACE_SETTINGS_ID);
+        let btn = button(container(icons::line_icon(USER_INTERFACE_ICON, SMALL_ICON)).center(Fill))
+            .on_press(Message::Interface(InterfaceMsg::Toggle))
+            .style(move |theme: &Theme, status| top_hist_btn_style(theme, true, open, status))
+            .width(Length::Fixed(metrics::QAT_BUTTON))
+            .height(metrics::QAT_BUTTON)
+            .padding(0);
+        let btn = tipped(btn, crate::tr!("interface-settings", "title"), open);
+        PosReport::new(INTERFACE_SETTINGS_ID, btn).into()
+    }
+
     /// The open Quick Access list or menu `open_id`, if it is one: a split
     /// item's variants, the layer list, the open drawings or the user
     /// interface switches. None of them opens on the Start tab.
@@ -951,13 +957,24 @@ impl Ribbon {
                         "LAYOUTTAB",
                         self.show_layout_tabs,
                     ),
-                    // OCS has no switch for these yet: greyed out.
                     (
                         crate::tr!("ribbon-menu", "command-line"),
-                        "COMMANDLINE",
-                        false,
+                        if self.command_line_hidden {
+                            "COMMANDLINE"
+                        } else {
+                            "COMMANDLINEHIDE"
+                        },
+                        !self.command_line_hidden,
                     ),
-                    (crate::tr!("ribbon-menu", "status-bar"), "STATUSBAR", false),
+                    (
+                        crate::tr!("ribbon-menu", "status-bar"),
+                        if self.status_bar_hidden {
+                            "STATUSBAR 1"
+                        } else {
+                            "STATUSBAR 0"
+                        },
+                        !self.status_bar_hidden,
+                    ),
                 ]
                 .into_iter()
                 .map(|(label, cmd, on)| {
@@ -1002,7 +1019,7 @@ impl Ribbon {
             .selected(initial_selected)
             .on_escape(Message::CloseRibbonDropdown);
         let panel = container(list)
-            .style(super::widgets::popup_panel_style)
+            .style(crate::ui::kit::menu::frame_style)
             .padding(icons::hairline())
             .width(Length::Fixed(width));
         self.place_dropdown(id, panel.into(), width, win.0)
@@ -1028,9 +1045,10 @@ impl Ribbon {
                     ..QatOutcome::default()
                 }
             }
-            QatMsg::SetBelow(below) => {
+            QatMsg::SetPosition(position) => {
                 self.close_dropdown();
-                self.layout.qat_below = below;
+                self.layout.qat_position = position;
+                self.layout.qat_hidden = false;
                 QatOutcome {
                     save: true,
                     ..QatOutcome::default()
@@ -1083,8 +1101,8 @@ pub enum QatMsg {
     Pick { item: String, cmd: &'static str },
     /// Add the item to the end of the toolbar, or take it off.
     Toggle(QatItem),
-    /// Show the toolbar below the ribbon (`true`) or in the tab row.
-    SetBelow(bool),
+    /// Show the toolbar here while the ribbon is open.
+    SetPosition(super::QatPosition),
     /// Open More Commands.
     OpenPicker,
     /// More Commands' query.
@@ -1202,22 +1220,29 @@ fn menu_separator<'a>() -> Element<'a, Message> {
     .into()
 }
 
+/// Where Show Below / Above the Ribbon puts the toolbar: from below the
+/// ribbon back to the title bar, from anywhere else below the ribbon.
+pub(super) fn place_after(below: bool) -> super::QatPosition {
+    if below {
+        super::QatPosition::TitleBar
+    } else {
+        super::QatPosition::BelowRibbon
+    }
+}
+
 /// Show Below / Above the Ribbon: disabled while the ribbon is closed.
 fn place_row<'a>(label: String, below: bool, ribbon_closed: bool) -> Element<'a, Message> {
     let row = check_row(
         label,
         false,
-        (!ribbon_closed).then_some(Message::RibbonQat(QatMsg::SetBelow(!below))),
+        (!ribbon_closed).then_some(Message::RibbonQat(QatMsg::SetPosition(place_after(below)))),
     );
     if ribbon_closed {
-        tooltip(
+        crate::ui::kit::tooltip(
             row,
-            make_tip(crate::tr!("ribbon-menu", "qat-place-unavailable")),
+            crate::tr!("ribbon-menu", "qat-place-unavailable"),
             TipPos::Right,
         )
-        .delay(TIP_DELAY)
-        .style(tip_style)
-        .into()
     } else {
         row.into()
     }
@@ -1230,7 +1255,7 @@ fn split_dropdown_id(id: &str) -> String {
 
 /// A command's tooltip: its label and the command it runs.
 pub(super) fn command_tip(label: &str, cmd: &str) -> String {
-    format!("{label}\n{} {cmd}", crate::t!("Command:"))
+    super::widgets::tool_tip_text(label, cmd)
 }
 
 /// `btn` with its tooltip, which it leaves out while its menu is `open`:
@@ -1243,11 +1268,12 @@ fn tipped<'a>(
     if open {
         return btn.into();
     }
-    tooltip(btn, make_tip(tip), TipPos::Bottom)
-        .gap(6.0)
-        .delay(TIP_DELAY)
-        .style(tip_style)
-        .into()
+    crate::ui::kit::tooltip_gap(
+        btn,
+        tip,
+        TipPos::Bottom,
+        crate::ui::style::ribbon_metrics::TIP_GAP,
+    )
 }
 
 /// A 1 px line between two items.
@@ -1509,8 +1535,15 @@ mod tests {
     #[test]
     fn the_toolbar_moves_below_the_ribbon() {
         let mut ribbon = Ribbon::default();
-        assert!(ribbon.on_qat(QatMsg::SetBelow(true)).save);
-        assert!(ribbon.layout.qat_below);
+        assert!(
+            ribbon
+                .on_qat(QatMsg::SetPosition(super::super::QatPosition::BelowRibbon))
+                .save
+        );
+        assert_eq!(
+            ribbon.layout.qat_position,
+            super::super::QatPosition::BelowRibbon
+        );
     }
 
     #[test]

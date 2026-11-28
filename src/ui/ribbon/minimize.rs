@@ -9,8 +9,7 @@ use iced::widget::{button, column, container, mouse_area, opaque, row, text, too
 use iced::{Background, Element, Fill, Length, Padding, Theme};
 
 use super::widgets::{
-    make_icon, make_tip, popup_panel_style, qat_split_part_style, split_outline, tip_style,
-    tool_btn_style, PANEL_TITLE_SIZE,
+    make_icon, qat_split_part_style, split_outline, tool_btn_style, PANEL_TITLE_SIZE,
 };
 use super::{
     draw_panel, extras, first_tool_icon, keytips, position_ribbon_dropdown, render_group,
@@ -115,6 +114,24 @@ impl Ribbon {
         self.layout.minimize
     }
 
+    /// Interface Settings' Minimize to: what the minimize button does from
+    /// now on, and the ribbon goes to that state at once (Cycle through
+    /// all leaves it as it is). Unlike the button it keeps an open dropdown
+    /// open: the popover it is picked from is one.
+    pub fn set_minimize_to(&mut self, pref: MinimizePref) {
+        self.layout.minimize_pref = pref;
+        let state = match pref {
+            MinimizePref::Cycle => return,
+            MinimizePref::Tabs => RibbonMinimize::Tabs,
+            MinimizePref::PanelTitles => RibbonMinimize::PanelTitles,
+            MinimizePref::PanelButtons => RibbonMinimize::PanelButtons,
+        };
+        if self.layout.minimize != state {
+            self.close_popup();
+            self.layout.minimize = state;
+        }
+    }
+
     fn set_minimize(&mut self, minimize: RibbonMinimize) {
         self.close_popup();
         self.close_dropdown();
@@ -122,7 +139,7 @@ impl Ribbon {
     }
 
     /// Whether a popup of the minimized ribbon shows.
-    fn popup_open(&self) -> bool {
+    pub(super) fn popup_open(&self) -> bool {
         match self.layout.minimize {
             RibbonMinimize::Tabs => self.min.tool_area,
             RibbonMinimize::Off | RibbonMinimize::PanelTitles | RibbonMinimize::PanelButtons => {
@@ -166,7 +183,7 @@ impl Ribbon {
             || self.search_flashing()
     }
 
-    fn open_popup(&mut self, opener: Opener) {
+    pub(super) fn open_popup(&mut self, opener: Opener) {
         self.min.opening = None;
         self.min.closing = None;
         match opener {
@@ -352,18 +369,16 @@ impl Ribbon {
                 ..qat_split_part_style(theme, true, false, status)
             }
         };
-        let face = tooltip(
+        let face = crate::ui::kit::tooltip(
             button(container(icons::ribbon_toggle(minimized)).center(Fill))
                 .on_press(Message::RibbonMinimize(MinimizeMsg::Toggle))
                 .style(part_style)
                 .width(metrics::MINIMIZE_FACE_W)
                 .height(metrics::QAT_BUTTON)
                 .padding(0),
-            make_tip(tip),
+            tip,
             tooltip::Position::Bottom,
-        )
-        .delay(Duration::from_millis(400))
-        .style(tip_style);
+        );
         let arrow = button(container(icons::dropdown_arrow()).center(Fill))
             .on_press(Message::ToggleRibbonDropdown(MINIMIZE_MENU_ID.to_string()))
             .style(part_style)
@@ -379,8 +394,8 @@ impl Ribbon {
                 bottom: metrics::MINIMIZE_BOTTOM,
                 ..Padding::ZERO
             })
-            .height(metrics::TAB_ROW_H)
-            .align_bottom(metrics::TAB_ROW_H)
+            .height(self.tab_row_h())
+            .align_bottom(self.tab_row_h())
             .into()
     }
 
@@ -502,7 +517,12 @@ impl Ribbon {
                 })
                 .padding([0, 2])
                 .height(height + 1.0)
-                .width(Fill),
+                .width(Fill)
+                .align_x(if self.layout.centered {
+                    iced::Alignment::Center
+                } else {
+                    iced::Alignment::Start
+                }),
             line,
         ]
         .into()
@@ -643,7 +663,7 @@ impl Ribbon {
             container(popup.width(Length::Shrink))
                 .width(Length::Shrink)
                 .style(move |theme: &Theme| {
-                    let mut style = popup_panel_style(theme);
+                    let mut style = crate::ui::kit::menu::frame_style(theme);
                     if more {
                         style.background = Some(Background::Color(chrome::open_panel(theme)));
                     }

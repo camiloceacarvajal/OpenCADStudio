@@ -1,6 +1,8 @@
-use codec::entities::{LwPolyline, LwVertex};
-use codec::types::Vector2;
-use codec::{Document, EntityType};
+#![cfg(not(target_arch = "wasm32"))]
+
+use document::entities::{LwPolyline, LwVertex};
+use document::types::Vector2;
+use document::{Document, EntityType};
 use std::path::Path;
 
 #[test]
@@ -27,8 +29,8 @@ fn generate_chile_central_regular_polygon_30_vertices() {
 
     doc.add_entity(EntityType::LwPolyline(pl)).unwrap();
 
-    let output_path = Path::new("/home/camilocea/Documentos/OpenCADStudio/poligono_30_chile_central.dwg");
-    OpenCADStudio::io::save_as_version(&doc, output_path, codec::DxfVersion::AC1032)
+    let output_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("poligono_30_chile_central.dwg");
+    OpenCADStudio::io::save_as_version(&doc, &output_path, document::DxfVersion::AC1032)
         .expect("failed to save DWG file");
 
     assert!(output_path.exists(), "DWG file must be generated");

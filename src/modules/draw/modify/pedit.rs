@@ -1,11 +1,11 @@
 // PEDIT edits polylines and polygon meshes.
 
-use codec::entities::LwVertex;
-use codec::types::{Vector2, Vector3};
-use codec::{EntityType, Handle};
+use document::entities::LwVertex;
+use document::types::{Vector2, Vector3};
+use document::{EntityType, Handle};
 use glam::DVec3;
-use kernel::geom2d::nurbs::clamped_uniform_knots;
-use kernel::geom2d::NurbsCurve;
+use ocs_geom::geom2d::nurbs::clamped_uniform_knots;
+use ocs_geom::geom2d::NurbsCurve;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::command::{CadCommand, CmdResult};
@@ -13,7 +13,9 @@ use crate::scene::model::wire_model::WireModel;
 use crate::t;
 
 const TAU: f64 = std::f64::consts::TAU;
-pub use kernel::space::endpoint_join::JoinType;
+pub use ocs_geom::space::endpoint_join::JoinType;
+pub(crate) use crate::entities::polyline::{defining_vertices, fit_entity};
+pub use crate::command::requests::PeditOp;
 static JOIN_TYPE: std::sync::Mutex<JoinType> = std::sync::Mutex::new(JoinType::Extend);
 static JOIN_FUZZ: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
 
@@ -75,7 +77,7 @@ pub struct PeditCommand {
     vertex_tangents: HashMap<usize, f64>,
     pending_tangents: Option<HashMap<usize, f64>>,
     tangent_history: Vec<HashMap<usize, f64>>,
-    mesh_smooth_type: codec::entities::polygon_mesh::SurfaceSmoothType,
+    mesh_smooth_type: document::entities::polygon_mesh::SurfaceSmoothType,
     mesh_smooth_density: (i16, i16),
     mesh_vertex_default: isize,
     pending_mesh_closed: Option<(bool, bool)>,
@@ -89,7 +91,7 @@ impl PeditCommand {
         surface_u_density: i16,
         surface_v_density: i16,
     ) -> Self {
-        use codec::entities::polygon_mesh::SurfaceSmoothType;
+        use document::entities::polygon_mesh::SurfaceSmoothType;
 
         let mesh_smooth_type = match surface_type {
             5 => SurfaceSmoothType::Quadratic,
@@ -874,7 +876,8 @@ impl CadCommand for PeditCommand {
                         "D" | "DESMOOTH" => Some(CmdResult::PeditOp {
                             handle,
                             op: PeditOp::SetMeshSmooth {
-                                smooth: codec::entities::polygon_mesh::SurfaceSmoothType::NoSmooth,
+                                smooth:
+                                    document::entities::polygon_mesh::SurfaceSmoothType::NoSmooth,
                                 m_density: self.mesh_smooth_density.0,
                                 n_density: self.mesh_smooth_density.1,
                             },
@@ -1036,7 +1039,7 @@ impl CadCommand for PeditCommand {
             else {
                 return CmdResult::NeedPoint;
             };
-            let delta = kernel::geom2d::Vec2::new(local[0] - location[0], local[1] - location[1]);
+            let delta = ocs_geom::geom2d::Vec2::new(local[0] - location[0], local[1] - location[1]);
             if !delta.length_squared().is_finite() || delta.length_squared() <= 1e-24 {
                 return CmdResult::NeedPoint;
             }
@@ -1148,48 +1151,6 @@ impl CadCommand for PeditCommand {
 
 // ── Op enum (used in CmdResult) ────────────────────────────────────────────
 
-#[derive(Clone)]
-pub enum PeditOp {
-    Multiple(Vec<Handle>, Box<PeditOp>),
-    JoinSelection(Vec<Handle>, f64, JoinType),
-    SetClosed(bool),
-    SetWidth(f64),
-    SetVertexWidth {
-        index: usize,
-        start: f64,
-        end: f64,
-    },
-    VertexRange {
-        first: usize,
-        last: usize,
-        split: bool,
-    },
-    SetLinetypeGeneration(bool),
-    EditVertex {
-        index: usize,
-        point: DVec3,
-        insert: bool,
-    },
-    Reverse,
-    /// Replace the picked Line/Arc with an equivalent LwPolyline (#263).
-    ConvertToPolyline,
-    Fit,
-    FitWithTangents(Vec<(usize, f64)>),
-    Spline,
-    Decurve,
-    SetMeshClosedM(bool),
-    SetMeshClosedN(bool),
-    SetMeshSmooth {
-        smooth: codec::entities::polygon_mesh::SurfaceSmoothType,
-        m_density: i16,
-        n_density: i16,
-    },
-    MoveMeshVertex {
-        index: usize,
-        point: DVec3,
-    },
-}
-
 // ── Apply logic (pure entity edits; driver handles convert/break/marker) ──
 
 /// Edit complete vertex records; no curve interpolation or geometric splitting
@@ -1241,7 +1202,7 @@ pub fn edit_vertex_range(
             polyline,
             polyline.is_closed,
             LwPolyline,
-            |value: &mut codec::entities::LwPolyline| {
+            |value: &mut document::entities::LwPolyline| {
                 value.is_closed = false;
             }
         ),
@@ -1249,7 +1210,7 @@ pub fn edit_vertex_range(
             polyline,
             polyline.flags.is_closed(),
             Polyline2D,
-            |value: &mut codec::entities::Polyline2D| {
+            |value: &mut document::entities::Polyline2D| {
                 value.flags.set_closed(false);
             }
         ),
@@ -1343,7 +1304,7 @@ pub fn apply_pedit(entity: &mut EntityType, op: &PeditOp) -> bool {
                     if *insert {
                         polyline.vertices.insert(
                             index + 1,
-                            codec::entities::polyline::Vertex2D::new(location),
+                            document::entities::polyline::Vertex2D::new(location),
                         );
                     } else {
                         polyline.vertices[*index].location = location;
@@ -1369,16 +1330,17 @@ pub fn apply_pedit(entity: &mut EntityType, op: &PeditOp) -> bool {
                 true
             }
             EntityType::Polyline2D(polyline) => {
-                let flag = codec::entities::polyline::PolylineFlags::LINETYPE_CONTINUOUS;
+                let flag = document::entities::polyline::PolylineFlags::LINETYPE_CONTINUOUS;
                 let bits = polyline.flags.bits();
                 if (bits & flag.bits() != 0) == *enabled {
                     return false;
                 }
-                polyline.flags = codec::entities::polyline::PolylineFlags::from_bits(if *enabled {
-                    bits | flag.bits()
-                } else {
-                    bits & !flag.bits()
-                });
+                polyline.flags =
+                    document::entities::polyline::PolylineFlags::from_bits(if *enabled {
+                        bits | flag.bits()
+                    } else {
+                        bits & !flag.bits()
+                    });
                 true
             }
             _ => false,
@@ -1447,7 +1409,7 @@ pub fn apply_pedit(entity: &mut EntityType, op: &PeditOp) -> bool {
                     return false;
                 }
                 mesh.flags.set(
-                    codec::entities::polygon_mesh::PolygonMeshFlags::CLOSED_M,
+                    document::entities::polygon_mesh::PolygonMeshFlags::CLOSED_M,
                     *closed,
                 );
                 true
@@ -1460,7 +1422,7 @@ pub fn apply_pedit(entity: &mut EntityType, op: &PeditOp) -> bool {
                     return false;
                 }
                 mesh.flags.set(
-                    codec::entities::polygon_mesh::PolygonMeshFlags::CLOSED_N,
+                    document::entities::polygon_mesh::PolygonMeshFlags::CLOSED_N,
                     *closed,
                 );
                 true
@@ -1475,7 +1437,8 @@ pub fn apply_pedit(entity: &mut EntityType, op: &PeditOp) -> bool {
             EntityType::PolygonMesh(mesh) => {
                 let mut changed = mesh.smooth_type != *smooth;
                 mesh.smooth_type = *smooth;
-                if mesh.smooth_type != codec::entities::polygon_mesh::SurfaceSmoothType::NoSmooth {
+                if mesh.smooth_type != document::entities::polygon_mesh::SurfaceSmoothType::NoSmooth
+                {
                     let m_density = (*m_density).clamp(2, 200);
                     let n_density = (*n_density).clamp(2, 200);
                     if mesh.m_smooth_density != m_density {
@@ -1505,7 +1468,7 @@ pub fn apply_pedit(entity: &mut EntityType, op: &PeditOp) -> bool {
                 {
                     return false;
                 }
-                vertex.location = codec::types::Vector3::new(point.x, point.y, point.z);
+                vertex.location = document::types::Vector3::new(point.x, point.y, point.z);
                 true
             }
             _ => false,
@@ -1518,7 +1481,7 @@ pub fn apply_pedit(entity: &mut EntityType, op: &PeditOp) -> bool {
 /// A Line or Arc as an equivalent 2-vertex LwPolyline (common carried over,
 /// handle NULL for the replace flow). `None` for anything else.
 pub fn convert_to_polyline(entity: &EntityType) -> Option<EntityType> {
-    let mut pl = codec::LwPolyline::new();
+    let mut pl = document::LwPolyline::new();
     match entity {
         EntityType::Line(l) => {
             let normal = DVec3::new(l.normal.x, l.normal.y, l.normal.z).try_normalize()?;
@@ -1526,8 +1489,8 @@ pub fn convert_to_polyline(entity: &EntityType) -> Option<EntityType> {
             let start = [l.start.x, l.start.y, l.start.z];
             let end = [l.end.x, l.end.y, l.end.z];
             let elevation = DVec3::from_array(start).dot(DVec3::new(normal.x, normal.y, normal.z));
-            let plane = crate::entities::curve::ocs_plane(normal.clone(), elevation);
-            let tolerance = kernel::space::coplanarity_tolerance(&[start, end]);
+            let plane = crate::entities::curve::ocs_plane(normal, elevation);
+            let tolerance = ocs_geom::space::coplanarity_tolerance(&[start, end]);
             if !plane.contains(end, tolerance) {
                 return None;
             }
@@ -1583,10 +1546,10 @@ mod convert_tests {
     // onto the new entity instead of resetting to 0 (#916).
     #[test]
     fn convert_keeps_line_thickness() {
-        let mut l = codec::entities::Line::new();
-        l.start = codec::types::Vector3::new(2.0, 3.0, 4.0);
-        l.end = codec::types::Vector3::new(2.0, 5.0, 6.0);
-        l.normal = codec::types::Vector3::new(1.0, 0.0, 0.0);
+        let mut l = document::entities::Line::new();
+        l.start = document::types::Vector3::new(2.0, 3.0, 4.0);
+        l.end = document::types::Vector3::new(2.0, 5.0, 6.0);
+        l.normal = document::types::Vector3::new(1.0, 0.0, 0.0);
         l.thickness = 3.5;
         let Some(EntityType::LwPolyline(pl)) = convert_to_polyline(&EntityType::Line(l)) else {
             panic!("line must convert");
@@ -1596,15 +1559,15 @@ mod convert_tests {
             "converted polyline must keep source thickness, got {}",
             pl.thickness
         );
-        assert_eq!(pl.normal, codec::types::Vector3::new(1.0, 0.0, 0.0));
+        assert_eq!(pl.normal, document::types::Vector3::new(1.0, 0.0, 0.0));
         assert!((pl.elevation - 2.0).abs() < 1e-12);
     }
 
     #[test]
     fn convert_keeps_arc_thickness() {
-        let mut a = codec::entities::Arc::new();
-        a.center = codec::types::Vector3::new(0.0, 0.0, 4.0);
-        a.normal = codec::types::Vector3::new(0.0, 1.0, 0.0);
+        let mut a = document::entities::Arc::new();
+        a.center = document::types::Vector3::new(0.0, 0.0, 4.0);
+        a.normal = document::types::Vector3::new(0.0, 1.0, 0.0);
         a.radius = 5.0;
         a.start_angle = 0.0;
         a.end_angle = std::f64::consts::FRAC_PI_2;
@@ -1617,212 +1580,18 @@ mod convert_tests {
             "converted polyline must keep negative thickness, got {}",
             pl.thickness
         );
-        assert_eq!(pl.normal, codec::types::Vector3::new(0.0, 1.0, 0.0));
+        assert_eq!(pl.normal, document::types::Vector3::new(0.0, 1.0, 0.0));
         assert!((pl.elevation - 4.0).abs() < 1e-12);
     }
 }
 
 // ── Curve fitting ─────────────────────────────────────────────────────────
 
-pub(crate) fn fit_entity(entity: &EntityType, overrides: &[(usize, f64)]) -> Option<EntityType> {
-    use codec::entities::{Polyline2D, PolylineFlags, Vertex2D, VertexFlags};
-    let mut polyline = match entity {
-        EntityType::Polyline2D(p) => p.clone(),
-        EntityType::LwPolyline(p) => {
-            let mut result = Polyline2D::new();
-            result.common = p.common.clone();
-            result.normal = p.normal;
-            result.elevation = p.elevation;
-            result.thickness = p.thickness;
-            result.flags =
-                PolylineFlags::from_bits((p.is_closed as u16) | if p.plinegen { 128 } else { 0 });
-            result.vertices = p
-                .vertices
-                .iter()
-                .map(|v| {
-                    let mut vertex =
-                        Vertex2D::new(Vector3::new(v.location.x, v.location.y, p.elevation));
-                    vertex.start_width = if p.constant_width != 0.0 {
-                        p.constant_width
-                    } else {
-                        v.start_width
-                    };
-                    vertex.end_width = if p.constant_width != 0.0 {
-                        p.constant_width
-                    } else {
-                        v.end_width
-                    };
-                    vertex.id = v.vertex_id;
-                    vertex
-                })
-                .collect();
-            result
-        }
-        _ => return None,
-    };
-    // Refit the defining vertices, never the previously inserted fit knees.
-    let mut originals = defining_vertices(&polyline);
-    for vertex in &mut originals {
-        if vertex.start_width == 0.0 {
-            vertex.start_width = polyline.start_width;
-        }
-        if vertex.end_width == 0.0 {
-            vertex.end_width = polyline.end_width;
-        }
-    }
-    if originals.iter().any(|vertex| {
-        !vertex.start_width.is_finite()
-            || !vertex.end_width.is_finite()
-            || vertex.start_width < 0.0
-            || vertex.end_width < 0.0
-    }) {
-        return None;
-    }
-    for &(index, angle) in overrides {
-        let vertex = originals.get_mut(index)?;
-        if !angle.is_finite() {
-            return None;
-        }
-        vertex.curve_tangent = angle.rem_euclid(TAU);
-        vertex.flags = VertexFlags::from_bits(vertex.flags.bits() | 2);
-    }
-    let points: Vec<_> = originals
-        .iter()
-        .map(|v| [v.location.x, v.location.y])
-        .collect();
-    let directions: Vec<_> = originals
-        .iter()
-        .map(|v| (v.flags.bits() & 2 != 0).then(|| [v.curve_tangent.cos(), v.curve_tangent.sin()]))
-        .collect();
-    let fitted = kernel::geom2d::fit_arc_chain(&points, polyline.flags.is_closed(), &directions)?;
-    let mut vertices = Vec::with_capacity(fitted.len());
-    for (i, fitted_vertex) in fitted.iter().enumerate() {
-        let original = &originals[fitted_vertex.source];
-        let mut vertex = original.clone();
-        vertex.location = Vector3::new(
-            fitted_vertex.point[0],
-            fitted_vertex.point[1],
-            polyline.elevation,
-        );
-        vertex.bulge = fitted_vertex.bulge;
-        let end_fraction = fitted
-            .get(i + 1)
-            .filter(|next| next.source == fitted_vertex.source)
-            .map_or(1.0, |next| next.fraction);
-        vertex.start_width = original.start_width
-            + (original.end_width - original.start_width) * fitted_vertex.fraction;
-        vertex.end_width =
-            original.start_width + (original.end_width - original.start_width) * end_fraction;
-        if fitted_vertex.inserted {
-            vertex.flags = VertexFlags::EXTRA_VERTEX;
-            vertex.id = 0;
-        }
-        vertices.push(vertex);
-    }
-    polyline.start_width = originals.first()?.start_width;
-    polyline.end_width = originals.first()?.end_width;
-    polyline.vertices = vertices;
-    polyline.flags = PolylineFlags::from_bits((polyline.flags.bits() & !4) | 2);
-    Some(EntityType::Polyline2D(polyline))
-}
-
-/// The vertices the user placed: curve-fit knees (flag 1) and spline samples
-/// (flag 8) are generated, and a spline frame vertex (flag 16) is a defining
-/// vertex once the fit is taken off.
-fn defining_vertices(polyline: &codec::entities::Polyline2D) -> Vec<codec::entities::Vertex2D> {
-    use codec::entities::VertexFlags;
-    polyline
-        .vertices
-        .iter()
-        .enumerate()
-        .filter(|(_, vertex)| vertex.flags.bits() & (1 | 8) == 0)
-        .map(|(index, vertex)| {
-            let mut original = vertex.clone();
-            original.flags = VertexFlags::from_bits(original.flags.bits() & !16);
-            if let Some(knee) = polyline.vertices[index + 1..]
-                .iter()
-                .take_while(|next| next.flags.bits() & 1 != 0)
-                .last()
-            {
-                original.end_width = knee.end_width;
-            }
-            original
-        })
-        .collect()
-}
-
-/// Fit/Smooth "None": back to the defining vertices, keeping the bulges they
-/// carry.
-pub(crate) fn unfit_polyline2d(polyline: &mut codec::entities::Polyline2D) {
-    use codec::entities::PolylineFlags;
-    polyline.vertices = defining_vertices(polyline);
-    polyline.flags = PolylineFlags::from_bits(polyline.flags.bits() & !(2 | 4));
-    polyline.smooth_surface = codec::entities::polyline::SmoothSurfaceType::None;
-}
-
-/// Fit/Smooth "Quadratic" / "Cubic": the defining vertices become the spline
-/// frame (flag 16) and `segments` evenly spaced parameter samples per span of
-/// the B-spline they control (flag 8) follow the first of them. An open frame
-/// is clamped to its ends; a closed one wraps periodically.
-pub(crate) fn spline_fit_polyline2d(
-    polyline: &mut codec::entities::Polyline2D,
-    degree: usize,
-    segments: usize,
-) -> bool {
-    use codec::entities::polyline::SmoothSurfaceType;
-    use codec::entities::{PolylineFlags, Vertex2D, VertexFlags};
-    let frame = defining_vertices(polyline);
-    let n = frame.len();
-    if n <= degree {
-        return false;
-    }
-    let closed = polyline.flags.is_closed();
-    let control: Vec<[f64; 2]> = frame
-        .iter()
-        .map(|v| [v.location.x, v.location.y])
-        .collect();
-    let (curve, spans) = if closed {
-        let mut wrapped = control.clone();
-        wrapped.extend(control.iter().take(degree).copied());
-        let knots = (0..wrapped.len() + degree + 1).map(|i| i as f64).collect();
-        (NurbsCurve::new(degree, wrapped, knots, None), n)
-    } else {
-        let knots = clamped_uniform_knots(degree, n);
-        (NurbsCurve::new(degree, control, knots, None), n - degree)
-    };
-    let Some(curve) = curve else {
-        return false;
-    };
-    let steps = segments.max(1) * spans;
-    let count = if closed { steps } else { steps + 1 };
-    let mut frame = frame.into_iter().map(|mut vertex| {
-        vertex.flags = VertexFlags::SPLINE_CONTROL;
-        vertex
-    });
-    let mut vertices = Vec::with_capacity(n + count);
-    vertices.extend(frame.next());
-    for step in 0..count {
-        let q = curve.point_at(step as f64 / steps as f64);
-        let mut vertex = Vertex2D::new(Vector3::new(q[0], q[1], polyline.elevation));
-        vertex.flags = VertexFlags::SPLINE_VERTEX;
-        vertices.push(vertex);
-    }
-    vertices.extend(frame);
-    polyline.vertices = vertices;
-    polyline.flags = PolylineFlags::from_bits((polyline.flags.bits() & !2) | 4);
-    polyline.smooth_surface = if degree == 2 {
-        SmoothSurfaceType::QuadraticBSpline
-    } else {
-        SmoothSurfaceType::CubicBSpline
-    };
-    true
-}
-
 fn decurve_entity(entity: &EntityType) -> Option<EntityType> {
     let mut result = match entity {
         EntityType::LwPolyline(p) => p.clone(),
         EntityType::Polyline2D(p) => {
-            let mut result = codec::LwPolyline::new();
+            let mut result = document::LwPolyline::new();
             result.common = p.common.clone();
             result.normal = p.normal;
             result.elevation = p.elevation;
@@ -1876,7 +1645,7 @@ fn decurve_entity(entity: &EntityType) -> Option<EntityType> {
 /// out, with the open case clamped by repeating end points and then the two
 /// ends pinned back afterwards to undo the drift that leaves — all of which
 /// a clamped knot vector expresses directly and exactly.
-fn spline_smooth(p: &mut codec::LwPolyline) -> bool {
+fn spline_smooth(p: &mut document::LwPolyline) -> bool {
     const DEGREE: usize = 3;
     const PER_SPAN: usize = 8;
 
@@ -1931,10 +1700,10 @@ fn spline_smooth(p: &mut codec::LwPolyline) -> bool {
 #[cfg(test)]
 mod editing_tests {
     use super::*;
-    use codec::entities::{Polyline2D, Vertex2D};
+    use document::entities::{Polyline2D, Vertex2D};
 
     fn lightweight(handle: u64, points: &[[f64; 2]]) -> EntityType {
-        let mut polyline = codec::LwPolyline::new();
+        let mut polyline = document::LwPolyline::new();
         polyline.common.handle = Handle::new(handle);
         polyline.vertices = points
             .iter()
@@ -2102,9 +1871,9 @@ mod editing_tests {
     #[test]
     fn multiple_decline_and_fuzz_join_keep_the_command_active() {
         *JOIN_TYPE.lock().unwrap_or_else(|error| error.into_inner()) = JoinType::Extend;
-        let mut line = codec::entities::Line::new();
+        let mut line = document::entities::Line::new();
         line.common.handle = Handle::new(11);
-        let mut arc = codec::entities::Arc::new();
+        let mut arc = document::entities::Arc::new();
         arc.common.handle = Handle::new(12);
         let mut declined = command(
             vec![EntityType::Line(line), EntityType::Arc(arc)],
@@ -2262,7 +2031,7 @@ pub fn join_selection_extend(
                 let indices = if start { [1, 0] } else { [n - 2, n - 1] };
                 (
                     indices.map(|i| [p.vertices[i].location.x, p.vertices[i].location.y]),
-                    p.normal.clone(),
+                    p.normal,
                     p.elevation,
                 )
             }
@@ -2275,7 +2044,7 @@ pub fn join_selection_extend(
                 let indices = if start { [1, 0] } else { [n - 2, n - 1] };
                 (
                     indices.map(|i| [p.vertices[i].location.x, p.vertices[i].location.y]),
-                    p.normal.clone(),
+                    p.normal,
                     p.elevation,
                 )
             }
@@ -2287,8 +2056,8 @@ pub fn join_selection_extend(
     fn move_endpoint(entity: &mut EntityType, start: bool, point: [f64; 3]) -> Option<()> {
         match entity {
             EntityType::LwPolyline(p) => {
-                let local = crate::entities::curve::ocs_plane(p.normal.clone(), p.elevation)
-                    .project(point)?;
+                let local =
+                    crate::entities::curve::ocs_plane(p.normal, p.elevation).project(point)?;
                 let index = if start {
                     0
                 } else {
@@ -2297,8 +2066,8 @@ pub fn join_selection_extend(
                 p.vertices[index].location = Vector2::new(local[0], local[1]);
             }
             EntityType::Polyline2D(p) => {
-                let local = crate::entities::curve::ocs_plane(p.normal.clone(), p.elevation)
-                    .project(point)?;
+                let local =
+                    crate::entities::curve::ocs_plane(p.normal, p.elevation).project(point)?;
                 let index = if start {
                     0
                 } else {
@@ -2337,7 +2106,7 @@ pub fn join_selection_extend(
                 let a_points = a_ends.iter().map(|(_, points)| *points).collect::<Vec<_>>();
                 let b_points = b_ends.iter().map(|(_, points)| *points).collect::<Vec<_>>();
                 if let Some((a_index, b_index, joint)) =
-                    kernel::space::endpoint_join::closest_line_end_join(
+                    ocs_geom::space::endpoint_join::closest_line_end_join(
                         &a_points,
                         &b_points,
                         fuzz,
@@ -2357,16 +2126,16 @@ pub fn join_selection_extend(
                         }
                         super::join::join_to_source(&a, &[(*handle, &b)])
                     } else {
-                        let mut line = codec::entities::Line::new();
+                        let mut line = document::entities::Line::new();
                         line.start = Vector3::new(a_points[1][0], a_points[1][1], a_points[1][2]);
                         line.end = Vector3::new(b_points[1][0], b_points[1][1], b_points[1][2]);
                         match &a {
                             EntityType::LwPolyline(p) => {
-                                line.normal = p.normal.clone();
+                                line.normal = p.normal;
                                 line.thickness = p.thickness;
                             }
                             EntityType::Polyline2D(p) => {
-                                line.normal = p.normal.clone();
+                                line.normal = p.normal;
                                 line.thickness = p.thickness;
                             }
                             _ => continue,
@@ -2437,7 +2206,7 @@ pub fn selection_connector_distance(entities: &[(Handle, EntityType)], fuzz: f64
             return None;
         }
         let plane = crate::entities::curve::ocs_plane(*normal, z);
-        let normal = kernel::space::Vec3::from(plane.normal()?);
+        let normal = ocs_geom::space::Vec3::from(plane.normal()?);
         let points = vertices
             .into_iter()
             .map(|point| plane.point_at(point))
@@ -2455,10 +2224,10 @@ pub fn selection_connector_distance(entities: &[(Handle, EntityType)], fuzz: f64
         .iter()
         .flat_map(|(_, points)| points.iter().copied())
         .collect::<Vec<_>>();
-    let tolerance = kernel::space::coplanarity_tolerance(&world);
+    let tolerance = ocs_geom::space::coplanarity_tolerance(&world);
     let shared = crate::entities::curve::ocs_plane(
         Vector3::new(normal.x, normal.y, normal.z),
-        kernel::space::Vec3::from(world[0]).dot(*normal),
+        ocs_geom::space::Vec3::from(world[0]).dot(*normal),
     );
     if world
         .iter()
@@ -2470,5 +2239,5 @@ pub fn selection_connector_distance(entities: &[(Handle, EntityType)], fuzz: f64
         .into_iter()
         .map(|point| shared.project(point))
         .collect::<Option<Vec<_>>>()?;
-    kernel::space::endpoint_join::planar_connector_distance(&points, fuzz)
+    ocs_geom::space::endpoint_join::planar_connector_distance(&points, fuzz)
 }

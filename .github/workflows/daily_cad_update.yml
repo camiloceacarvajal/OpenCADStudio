@@ -27,12 +27,17 @@ jobs:
 
       - name: Generar modelo CAD diario (Chile Central DWG)
         run: |
-          cargo test --test generate_chile_central_dwg
+          cargo test --test generate_chile_central_dwg --locked
 
       - name: Commit y Push de actualizaciones CAD
         run: |
           git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git status
           git add poligono_30_chile_central.dwg
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: actualiza modelo CAD diario automático [skip ci]" && git push)
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: actualiza modelo CAD diario automático [skip ci]"
+            git push
+          else
+            echo "Sin cambios nuevos en poligono_30_chile_central.dwg."
+          fi

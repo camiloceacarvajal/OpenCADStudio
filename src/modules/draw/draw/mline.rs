@@ -1,13 +1,14 @@
 // MLINE command — create a styled group of parallel lines.
 
-use codec::entities::{MLine, MLineFlags, MLineJustification, MLineSegment, MLineVertex};
-use codec::objects::MLineStyle;
-use codec::types::Vector3;
-use codec::{EntityType, Handle};
+use document::entities::{MLine, MLineFlags, MLineJustification, MLineVertex};
+use document::objects::MLineStyle;
+use document::types::Vector3;
+use document::{EntityType, Handle};
 use glam::DVec3;
 
 use crate::command::{CadCommand, CmdOption, CmdResult, WorkingPlane};
 use crate::scene::model::wire_model::WireModel;
+pub(crate) use crate::entities::mline::sync_mline_element_parameters;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
@@ -174,8 +175,6 @@ impl MlineCommand {
         Some(WireModel {
             bg_adapt: None,
             point_marker: None,
-            taper_widths: Vec::new(),
-            pattern_stations: Vec::new(),
             world_width: 0.0,
             depth_override: None,
             display_visible: true,
@@ -183,29 +182,35 @@ impl MlineCommand {
             plot_visible: true,
             fill_is_3d: false,
             fill_is_2d_solid: true,
+            solid_normal: None,
             render_instance: None,
-            pick_tris: Vec::new(),
-            pick_tris_low: Vec::new(),
             dash_from_start: false,
-            dash_align_end: None,
-            text_verts: Vec::new(),
             name: "mline_preview".into(),
-            points,
-            points_low,
             color: WireModel::CYAN,
             selected: false,
             pattern_length: 0.0,
             pattern: [0.0; 8],
             line_weight_px: 1.0,
-            snap_pts: Vec::new(),
-            tangent_geoms: Vec::new(),
             aci: 0,
-            key_vertices: Vec::new(),
             aabb: WireModel::UNBOUNDED_AABB,
             plinegen: true,
-            fill_tris,
-            fill_tris_low,
-
+            geom: std::sync::Arc::new(crate::scene::WireGeom {
+                taper_widths: Vec::new(),
+                pattern_stations: Vec::new(),
+                text_verts: Vec::new(),
+                points,
+                points_low: points_low.into(),
+                snap_pts: Vec::new(),
+                tangent_geoms: Vec::new(),
+                key_vertices: Vec::new(),
+                surfaces: crate::scene::model::wire_model::WireSurfaces {
+                    fill_tris,
+                    fill_tris_low,
+                    ..Default::default()
+                }
+                .into_optional(),
+                ..crate::scene::WireGeom::default()
+            }),
             ..Default::default()
         })
     }
@@ -409,49 +414,7 @@ impl CadCommand for MlineCommand {
     }
 }
 
-pub(crate) fn sync_mline_element_parameters(mline: &mut MLine, style: &MLineStyle) {
-    let offsets: Vec<f64> = if style.elements.is_empty() {
-        vec![0.5, -0.5]
-    } else {
-        style
-            .elements
-            .iter()
-            .map(|element| element.offset)
-            .collect()
-    };
-    let minimum = offsets.iter().copied().fold(f64::INFINITY, f64::min);
-    let maximum = offsets.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let shift = match mline.justification {
-        MLineJustification::Top => -maximum,
-        MLineJustification::Zero => 0.0,
-        MLineJustification::Bottom => -minimum,
-    };
-    let normal = glam::DVec3::new(mline.normal.x, mline.normal.y, mline.normal.z)
-        .normalize_or(glam::DVec3::Z);
-    for vertex in &mut mline.vertices {
-        let direction =
-            glam::DVec3::new(vertex.direction.x, vertex.direction.y, vertex.direction.z)
-                .normalize_or(glam::DVec3::X);
-        let miter = glam::DVec3::new(vertex.miter.x, vertex.miter.y, vertex.miter.z)
-            .normalize_or(glam::DVec3::Y);
-        let factor = miter.dot(normal.cross(direction)).abs().max(1.0e-9);
-        vertex
-            .segments
-            .resize_with(offsets.len(), MLineSegment::new);
-        vertex.segments.truncate(offsets.len());
-        for (segment, offset) in vertex.segments.iter_mut().zip(&offsets) {
-            let value = (offset + shift) * mline.scale_factor / factor;
-            if let Some(first) = segment.parameters.first_mut() {
-                *first = value;
-            } else {
-                segment.parameters.extend([value, 0.0]);
-            }
-        }
-    }
-    mline.style_element_count = offsets.len();
-}
-
-fn build_mline(
+pub(crate) fn build_mline(
     points: &[DVec3],
     scale: f64,
     justification: MLineJustification,

@@ -1,6 +1,6 @@
-use codec::entities::{Dimension, DimensionRadius};
-use codec::types::{Handle, Vector3};
-use codec::EntityType;
+use document::entities::{Dimension, DimensionRadius};
+use document::types::{Handle, Vector3};
+use document::EntityType;
 
 use crate::command::{
     CadCommand, CmdOption, CmdResult, DimensionAssociationInput, DimensionPreview, InputKind,
@@ -10,6 +10,7 @@ use crate::modules::{IconKind, ModuleEvent, ToolDef};
 use crate::scene::model::wire_model::WireModel;
 use crate::t;
 use glam::DVec3;
+pub(crate) use crate::entities::dimension::build::radial::{radius_constraint_entity, v3};
 
 pub const ICON: IconKind = IconKind::Svg(include_bytes!("../../../assets/icons/dim_radius.svg"));
 
@@ -35,6 +36,12 @@ pub struct RadiusDimensionCommand {
     awaiting_angle: bool,
     picked_entity: Option<EntityType>,
     source_handle: Option<Handle>,
+}
+
+impl Default for RadiusDimensionCommand {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RadiusDimensionCommand {
@@ -96,36 +103,16 @@ pub(crate) fn radial_dimension_entity(
     plane.place_entity(EntityType::Dimension(Box::new(Dimension::Radius(dim))))
 }
 
-/// A radius dimension for a dimensional constraint: the leader leaves the
-/// centre towards `location`, and the style places the text.
-pub(crate) fn radius_constraint_entity(
-    center: DVec3,
-    radius: f64,
-    location: DVec3,
-    text: Option<String>,
-) -> Option<EntityType> {
-    let direction = radial_direction(center, location)?;
-    let chord = center + direction * radius;
-    let mut dim = DimensionRadius::new(v3(center), v3(chord));
-    dim.base.definition_point = v3(chord);
-    dim.leader_length = chord.distance(location).max(radius * 0.5);
-    dim.base.actual_measurement = dim.measurement();
-    crate::entities::dimension::set_dimension_text_override(&mut dim.base, text);
-    Some(EntityType::Dimension(Box::new(Dimension::Radius(dim))))
-}
-
-/// The unit direction a radial constraint's dimension points in, from the
-/// centre to where its dimension line was picked.
-pub(crate) fn radial_direction(center: DVec3, location: DVec3) -> Option<DVec3> {
-    let delta = location - center;
-    (delta.length() > 1.0e-9).then(|| delta.normalize())
-}
-
 impl CadCommand for RadiusDimensionCommand {
     fn set_working_plane(&mut self, _plane: WorkingPlane) {}
 
     fn name(&self) -> &'static str {
         "DIMRADIUS"
+    }
+
+    /// A dimension's point prompts refuse unusable input this way (measured).
+    fn point_rejection(&self) -> Option<String> {
+        Some(t!("Invalid point input.").into_owned())
     }
 
     fn prompt(&self) -> String {
@@ -136,10 +123,7 @@ impl CadCommand for RadiusDimensionCommand {
             return t!("DIMRADIUS  Specify text angle (degrees):").into_owned();
         }
         match self.step {
-            Step::SelectObject => {
-                t!("DIMRADIUS  Select arc or circle:")
-                    .into_owned()
-            }
+            Step::SelectObject => t!("DIMRADIUS  Select arc or circle:").into_owned(),
             Step::DimLine(_) => {
                 t!("DIMRADIUS  Specify dimension line location  [Mtext/Text/Angle]:").into_owned()
             }
@@ -331,10 +315,6 @@ impl CadCommand for RadiusDimensionCommand {
             self.build_dimension(source, cursor),
         )])
     }
-}
-
-fn v3(pt: DVec3) -> Vector3 {
-    Vector3::new(pt.x, pt.y, pt.z)
 }
 
 fn dvec(point: Vector3) -> DVec3 {

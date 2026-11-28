@@ -15,14 +15,15 @@
 
 use std::sync::Mutex;
 
-use codec::entities::{Underlay, UnderlayDisplayFlags, UnderlayType};
-use codec::objects::{Dictionary, ObjectType, UnderlayDefinition};
-use codec::types::{Handle, Vector3};
-use codec::{Document, EntityType};
+use document::entities::{Underlay, UnderlayDisplayFlags, UnderlayType};
+use document::objects::{Dictionary, ObjectType, UnderlayDefinition};
+use document::types::{Handle, Vector3};
+use document::{Document, EntityType};
 use glam::DVec3;
 
 use crate::command::{CadCommand, CmdOption, CmdResult, InputKind, WorkingPlane};
 use crate::modules::IconKind;
+use crate::scene::model::pdf_password;
 use crate::scene::model::wire_model::WireModel;
 
 pub const ICON: IconKind =
@@ -113,6 +114,8 @@ pub struct PdfAttachCommand {
     /// Scale and rotation fixed in the dialog: their prompts are skipped.
     preset_scale: Option<f64>,
     preset_rotation: Option<f64>,
+    /// The dialog's GeoPDF choice; command-line attaches retain auto-placement.
+    auto_place: bool,
     page: String,
     page_count: usize,
     /// DWF sheet or DGN model names of the file.
@@ -150,6 +153,7 @@ impl PdfAttachCommand {
             extra_pages: Vec::new(),
             preset_scale: None,
             preset_rotation: None,
+            auto_place: false,
             page: "1".to_string(),
             page_count: 0,
             items: Vec::new(),
@@ -243,6 +247,11 @@ impl PdfAttachCommand {
         command
     }
 
+    /// Keep the dialog's manual override through the final host commit.
+    pub fn set_auto_place(&mut self, auto_place: bool) {
+        self.auto_place = auto_place;
+    }
+
     /// After the insertion point or the scale: the next prompt, or the
     /// attach itself when the dialog fixed what is left.
     fn after_scale(&mut self) -> CmdResult {
@@ -278,7 +287,7 @@ impl PdfAttachCommand {
         }
         let mut notice = None;
         if self.kind == UnderlayType::Pdf {
-            match crate::scene::model::pdf_password::prompt_gate(&path, text, true) {
+            match prompt_gate(&path, text, true) {
                 Ok(n) => notice = n,
                 Err(ask) => return ask,
             }
@@ -452,6 +461,7 @@ impl PdfAttachCommand {
                 .clone()
                 .unwrap_or_else(|| self.path.clone()),
             pages: placed,
+            auto_place: self.auto_place,
         }
     }
 
@@ -464,6 +474,45 @@ impl PdfAttachCommand {
         let [x0, y0, x1, y1] = self.rect;
         let corners = [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1), at(x0, y0)];
         corners.iter().map(|p| p.to_array()).collect()
+    }
+}
+
+/// A file prompt's answer for `path` (typed as `input`): the password
+/// request, or the notice to print once the file is read. `attach`: document
+/// access is enough and cancelling the window prints that the file is
+/// encrypted; otherwise owner access is needed.
+fn prompt_gate(
+    path: &str,
+    input: &str,
+    attach: bool,
+) -> Result<Option<String>, CmdResult> {
+    match pdf_password::gate(path, !attach) {
+        pdf_password::Gate::Open => Ok(None),
+        pdf_password::Gate::Remembered => Ok(Some(pdf_password::remembered_notice(path))),
+        pdf_password::Gate::Ask { stage, remembered } => Err(CmdResult::PdfPassword {
+            path: path.to_string(),
+            input: input.to_string(),
+            stage,
+            remembered,
+            attach,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_line_defaults_to_manual_placement_but_dialogs_can_opt_in() {
+        let mut command = PdfAttachCommand::new(6);
+        assert!(!command.auto_place, "-PDFATTACH must ask manual prompts");
+        command.set_auto_place(true);
+        assert!(command.auto_place, "interactive dialogs explicitly opt in");
+        let mut non_pdf = PdfAttachCommand::for_kind(UnderlayType::Dgn, 6);
+        assert!(!non_pdf.auto_place);
+        non_pdf.set_auto_place(true);
+        assert!(non_pdf.auto_place);
     }
 }
 

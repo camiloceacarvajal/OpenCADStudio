@@ -18,12 +18,17 @@ pub fn all_modules() -> Vec<Box<dyn CadModule>> {
         Box::new(super::draw::DrawModule),
         Box::new(super::parametric::ParametricModule),
         Box::new(super::model::ModelModule),
+        Box::new(super::surface::SurfaceModule),
+        Box::new(super::mesh::MeshModule),
+        Box::new(super::civil::CivilModule),
         Box::new(super::insert::InsertModule),
         Box::new(super::annotate::AnnotateModule),
         Box::new(super::view::ViewModule),
         Box::new(super::manage::ManageModule),
         Box::new(super::layout::LayoutModule),
         Box::new(super::block_editor::BlockEditorModule),
+        Box::new(super::table_cell::TableCellModule),
+        Box::new(super::text_editor::TextEditorModule),
     ]
 }
 
@@ -34,9 +39,9 @@ const COMMAND_ICON_ALIASES: &[(&str, &str)] = &[
     ("RECTANG", "RECT"),
     ("RECTANGLE", "RECT"),
     ("POLYGON", "POLY"),
+    // Polygonal and Freehand have their own icons from the Revision Cloud
+    // dropdown; Rectangular shares the face's.
     ("REVCLOUD_RECTANGULAR", "REVCLOUD"),
-    ("REVCLOUD_POLYGONAL", "REVCLOUD"),
-    ("REVCLOUD_FREEHAND", "REVCLOUD"),
     ("CONSTRUCTIONLINE", "XLINE"),
     ("SPLINEFIT", "SPLINE"),
     ("FITSPLINE", "SPLINE"),
@@ -50,7 +55,6 @@ const COMMAND_ICON_ALIASES: &[(&str, &str)] = &[
     ("-BOUNDARY", "BPOLY"),
     ("IMAGE", "IMAGEATTACH"),
     ("-IMAGE", "IMAGEATTACH"),
-    ("BMPOUT", "IMAGEATTACH"),
     // Modify & clipboard
     ("PASTE", "PASTECLIP"),
     ("ARRAY", "ARRAYRECT"),
@@ -77,7 +81,6 @@ const COMMAND_ICON_ALIASES: &[(&str, &str)] = &[
     ("SECTIONCULL", "SECTIONPLANE"),
     ("FLATTEN", "FLATSHOT"),
     ("INF", "INTERFERE"),
-    ("CONVTOSURFACE", "THICKEN"),
     ("REG", "REGION"),
     // Layers & properties
     ("LAYER", "LAYERS"),
@@ -109,10 +112,12 @@ const COMMAND_ICON_ALIASES: &[(&str, &str)] = &[
     ("BLOCKPALETTE", "INSERT"),
     ("BLOCKSPALETTE", "INSERT"),
     ("BLOCKSPALETTECLOSE", "INSERT"),
+    ("FILESPALETTECLOSE", "FILESPALETTE"),
     ("-ATTDEF", "ATTDEF"),
     ("-ATTEDIT", "ATTEDIT"),
     ("EATTEDIT", "ATTEDIT"),
     ("BATTMAN", "ATTMAN"),
+    ("ATTREDEF", "ATTMAN"),
     ("ATTEXT", "DATAEXTRACTION"),
     ("EATTEXT", "DATAEXTRACTION"),
     ("-BEDIT", "BEDIT"),
@@ -212,11 +217,15 @@ const COMMAND_ICON_ALIASES: &[(&str, &str)] = &[
     ("COUNT", "COUNTLIST"),
     ("COUNTPALETTE", "COUNTLIST"),
     ("COUNTCLOSE", "COUNTLIST"),
+    ("GEOMETRYCLEANUPCLOSE", "GEOMETRYCLEANUPOPEN"),
     ("-SCALELISTEDIT", "SCALELISTEDIT"),
     ("ANNOUPDATE", "SCALELISTEDIT"),
     ("ANNORESET", "SCALELISTEDIT"),
     ("ANNOSCALE", "SCALELISTEDIT"),
     ("OBJECTSCALE", "SCALELISTEDIT"),
+    ("-OBJECTSCALE", "SCALELISTEDIT"),
+    ("AIOBJECTSCALEADD", "SCALELISTEDIT"),
+    ("AIOBJECTSCALEREMOVE", "SCALELISTEDIT"),
     ("-DATAEXTRACTION", "DATAEXTRACTION"),
     ("DE", "DATAEXTRACTION"),
     // Inquiry, selection & clipboard
@@ -234,6 +243,7 @@ const COMMAND_ICON_ALIASES: &[(&str, &str)] = &[
     ("ADDSELECTED", "SELECTALL"),
     ("FI", "FILTER"),
     ("COPYBASE", "COPYCLIP"),
+    ("CUTBASE", "CUTCLIP"),
     ("NCOPYALL", "NCOPY"),
     ("OOPS", "UNDO"),
     ("CLR", "CLEAR"),
@@ -283,6 +293,7 @@ const COMMAND_ICON_ALIASES: &[(&str, &str)] = &[
     ("PSPACE", "MVIEW"),
     ("PS", "MVIEW"),
     ("CHSPACE", "MVIEW"),
+    ("ALIGNSPACE", "MVIEW"),
     ("MVSETUP", "MVIEW"),
     ("LAYOUTMANAGER", "LAYOUT"),
     ("LAYOUTPANEL", "LAYOUT"),
@@ -326,6 +337,11 @@ const COMMAND_ICON_ALIASES: &[(&str, &str)] = &[
     ("STLOUT", "EXPORT"),
     ("FBXEXPORT", "EXPORT"),
     ("EXPORTSVG", "EXPORT"),
+    ("EXPORTDWF", "EXPORT"),
+    ("PNGOUT", "EXPORT"),
+    ("JPGOUT", "EXPORT"),
+    ("BMPOUT", "EXPORT"),
+    ("TIFOUT", "EXPORT"),
     ("ETRANSMIT", "EXPORT"),
     ("ARCHIVE", "EXPORT"),
     ("IMPORT", "IMPORTOBJ"),
@@ -408,8 +424,7 @@ pub fn ribbon_commands() -> &'static HashMap<String, (&'static str, IconKind)> {
                                 out.insert(upper, (*item_label, *item_icon));
                             }
                             if !id.is_empty() {
-                                let default_label =
-                                    items.first().map_or(*default, |(_, l, _)| *l);
+                                let default_label = items.first().map_or(*default, |(_, l, _)| *l);
                                 out.entry(id.to_ascii_uppercase())
                                     .or_insert((default_label, *icon));
                             }
@@ -477,7 +492,7 @@ pub fn ribbon_commands() -> &'static HashMap<String, (&'static str, IconKind)> {
                     .or_insert((standalone.label, standalone.icon));
             }
         }
-        for (command, label, icon) in crate::ui::ribbon::panel_tools() {
+        for (command, label, icon) in super::panel_extras::tools() {
             out.entry(command.to_string())
                 .or_insert((label, IconKind::Svg(icon)));
         }
@@ -485,20 +500,20 @@ pub fn ribbon_commands() -> &'static HashMap<String, (&'static str, IconKind)> {
         // with dedicated SVGs in `assets/icons/`.
         for (command, label, icon) in [
             // File, session & help
-            ("UNDO", "Undo", crate::ui::icons::undo_icon()),
-            ("REDO", "Redo", crate::ui::icons::redo_icon()),
-            ("NEW", "New", crate::ui::icons::DOC_NEW),
-            ("QNEW", "New", crate::ui::icons::DOC_NEW),
-            ("OPEN", "Open", crate::ui::icons::FOLDER_OPEN),
-            ("SAVE", "Save", crate::ui::icons::SAVE),
-            ("QSAVE", "Save", crate::ui::icons::SAVE),
-            ("SAVEAS", "Save As", crate::ui::icons::FILE_EXPORT),
-            ("EXPORT", "Export", crate::ui::icons::FILE_EXPORT),
-            ("EXPORTPDF", "Export PDF", crate::ui::icons::FILE_EXPORT),
-            ("CLOSE", "Close", crate::ui::icons::CLOSE),
-            ("CLOSEALL", "Close All", crate::ui::icons::CLOSE),
-            ("QUIT", "Exit", crate::ui::icons::CLOSE),
-            ("EXIT", "Exit", crate::ui::icons::CLOSE),
+            ("UNDO", "Undo", crate::icon_assets::undo_icon()),
+            ("REDO", "Redo", crate::icon_assets::redo_icon()),
+            ("NEW", "New", crate::icon_assets::DOC_NEW),
+            ("QNEW", "New", crate::icon_assets::DOC_NEW),
+            ("OPEN", "Open", crate::icon_assets::FOLDER_OPEN),
+            ("SAVE", "Save", crate::icon_assets::SAVE),
+            ("QSAVE", "Save", crate::icon_assets::SAVE),
+            ("SAVEAS", "Save As", crate::icon_assets::FILE_EXPORT),
+            ("EXPORT", "Export", crate::icon_assets::FILE_EXPORT),
+            ("EXPORTPDF", "Export PDF", crate::icon_assets::FILE_EXPORT),
+            ("CLOSE", "Close", crate::icon_assets::CLOSE),
+            ("CLOSEALL", "Close All", crate::icon_assets::CLOSE),
+            ("QUIT", "Exit", crate::icon_assets::CLOSE),
+            ("EXIT", "Exit", crate::icon_assets::CLOSE),
             (
                 "HELP",
                 "Help",
@@ -515,45 +530,49 @@ pub fn ribbon_commands() -> &'static HashMap<String, (&'static str, IconKind)> {
                 include_bytes!("../../assets/icons/blocks/quick_select.svg"),
             ),
             // Status-bar & drafting aids
-            ("OSNAP", "Object Snap", crate::ui::icons::ST_OSNAP),
-            ("DDOSNAP", "Object Snap", crate::ui::icons::ST_OSNAP),
-            ("OTRACK", "Object Snap Tracking", crate::ui::icons::ST_OTRACK),
-            ("POLAR", "Polar Tracking", crate::ui::icons::ST_POLAR),
-            ("GRID", "Grid", crate::ui::icons::GRID),
-            ("SNAP", "Snap", crate::ui::icons::SNAP),
-            ("LWEIGHT", "Lineweight", crate::ui::icons::ST_LWT),
+            ("OSNAP", "Object Snap", crate::icon_assets::ST_OSNAP),
+            ("DDOSNAP", "Object Snap", crate::icon_assets::ST_OSNAP),
+            (
+                "OTRACK",
+                "Object Snap Tracking",
+                crate::icon_assets::ST_OTRACK,
+            ),
+            ("POLAR", "Polar Tracking", crate::icon_assets::ST_POLAR),
+            ("GRID", "Grid", crate::icon_assets::GRID),
+            ("SNAP", "Snap", crate::icon_assets::SNAP),
+            ("LWEIGHT", "Lineweight", crate::icon_assets::ST_LWT),
             (
                 "QUICKPROPERTIES",
                 "Quick Properties",
-                crate::ui::icons::ST_QUICKPROPS,
+                crate::icon_assets::ST_QUICKPROPS,
             ),
-            ("QP", "Quick Properties", crate::ui::icons::ST_QUICKPROPS),
-            ("FILTER", "Selection Filter", crate::ui::icons::ST_FILTER),
+            ("QP", "Quick Properties", crate::icon_assets::ST_QUICKPROPS),
+            ("FILTER", "Selection Filter", crate::icon_assets::ST_FILTER),
             (
                 "CLEANSCREENON",
                 "Clean Screen On",
-                crate::ui::icons::ST_CLEANSCREEN,
+                crate::icon_assets::ST_CLEANSCREEN,
             ),
             (
                 "CLEANSCREENOFF",
                 "Clean Screen Off",
-                crate::ui::icons::ST_CLEANSCREEN,
+                crate::icon_assets::ST_CLEANSCREEN,
             ),
             (
                 "ISOLATEOBJECTS",
                 "Isolate Objects",
-                crate::ui::icons::ST_ISOLATE,
+                crate::icon_assets::ST_ISOLATE,
             ),
-            ("HIDEOBJECTS", "Hide Objects", crate::ui::icons::ST_ISOLATE),
+            ("HIDEOBJECTS", "Hide Objects", crate::icon_assets::ST_ISOLATE),
             (
                 "UNISOLATEOBJECTS",
                 "End Object Isolation",
-                crate::ui::icons::ST_ISOLATE,
+                crate::icon_assets::ST_ISOLATE,
             ),
             // Snap modifiers, calculator, styles & mesh/layout tools
-            ("MTP", "Mid Between 2 Points", crate::ui::icons::mtp_icon()),
-            ("M2P", "Mid Between 2 Points", crate::ui::icons::mtp_icon()),
-            ("FROM", "From", crate::ui::icons::from_icon()),
+            ("MTP", "Mid Between 2 Points", crate::icon_assets::mtp_icon()),
+            ("M2P", "Mid Between 2 Points", crate::icon_assets::mtp_icon()),
+            ("FROM", "From", crate::icon_assets::from_icon()),
             (
                 "QUICKCALC",
                 "QuickCalc",
@@ -569,7 +588,11 @@ pub fn ribbon_commands() -> &'static HashMap<String, (&'static str, IconKind)> {
                 "QuickCalc",
                 include_bytes!("../../assets/icons/quickcalc/quickcalc.svg"),
             ),
-            ("FIND", "Find", include_bytes!("../../assets/icons/find.svg")),
+            (
+                "FIND",
+                "Find",
+                include_bytes!("../../assets/icons/find.svg"),
+            ),
             (
                 "STYLE",
                 "Text Style",
@@ -584,8 +607,16 @@ pub fn ribbon_commands() -> &'static HashMap<String, (&'static str, IconKind)> {
             // (docs/quad-menu.md §3.9): DIMEDIT is dim_edit.svg the way
             // annotate/dimedit.rs claims it; DIMCENTER rides CENTERMARK's
             // line.svg rather than a hand-invented icon.
-            ("DIMEDIT", "Dim Edit", include_bytes!("../../assets/icons/dim_edit.svg")),
-            ("DIMCENTER", "Dim Center", include_bytes!("../../assets/icons/line.svg")),
+            (
+                "DIMEDIT",
+                "Dim Edit",
+                include_bytes!("../../assets/icons/dim_edit.svg"),
+            ),
+            (
+                "DIMCENTER",
+                "Dim Center",
+                include_bytes!("../../assets/icons/line.svg"),
+            ),
             (
                 "MLEADERSTYLE",
                 "Multileader Style",
@@ -607,9 +638,9 @@ pub fn ribbon_commands() -> &'static HashMap<String, (&'static str, IconKind)> {
                 "Uncrop Point Cloud",
                 include_bytes!("../../assets/icons/xclip_remove.svg"),
             ),
-            ("3DFACE", "3D Face", crate::ui::icons::MESH),
-            ("3DMESH", "3D Mesh", crate::ui::icons::MESH),
-            ("MESH", "Mesh", crate::ui::icons::MESH),
+            ("3DFACE", "3D Face", crate::icon_assets::MESH),
+            ("3DMESH", "3D Mesh", crate::icon_assets::MESH),
+            ("MESH", "Mesh", crate::icon_assets::MESH),
             (
                 "LAYOUT",
                 "Layout",
@@ -640,15 +671,15 @@ pub fn ribbon_commands() -> &'static HashMap<String, (&'static str, IconKind)> {
                 "Block Action",
                 include_bytes!("../../assets/icons/ui/bolt.svg"),
             ),
-            ("RESETBLOCK", "Reset Block", crate::ui::icons::REFRESH),
-            ("LIST", "List", crate::ui::icons::LIST),
-            ("REDRAW", "Redraw", crate::ui::icons::REFRESH),
+            ("RESETBLOCK", "Reset Block", crate::icon_assets::REFRESH),
+            ("LIST", "List", crate::icon_assets::LIST),
+            ("REDRAW", "Redraw", crate::icon_assets::REFRESH),
             (
                 "HIDE",
                 "Hide",
                 include_bytes!("../../assets/icons/hidden.svg"),
             ),
-            ("DWGPROPS", "Drawing Properties", crate::ui::icons::INFO),
+            ("DWGPROPS", "Drawing Properties", crate::icon_assets::INFO),
             (
                 "SLICE",
                 "Slice",
@@ -701,7 +732,7 @@ pub fn ribbon_commands() -> &'static HashMap<String, (&'static str, IconKind)> {
             }
         }
         // Propagate icons to default PGP command aliases.
-        for (alias, target) in crate::app::alias::default_alias_rows() {
+        for (alias, target) in crate::command::aliases::default_alias_rows() {
             if let Some(entry) = out.get(&target).copied() {
                 out.entry(alias).or_insert(entry);
             }
@@ -713,6 +744,13 @@ pub fn ribbon_commands() -> &'static HashMap<String, (&'static str, IconKind)> {
 /// Dedicated `VAR` badge SVG for system variables and `SETVAR`.
 static SYSVAR_ICON: &[u8] = include_bytes!("../../assets/icons/sysvar.svg");
 
+/// Whether `name` is a registered system variable (HELP opens its own page).
+pub fn is_system_variable(name: &str) -> bool {
+    SYSTEM_VARIABLES
+        .iter()
+        .any(|sysvar| sysvar.eq_ignore_ascii_case(name))
+}
+
 /// Registered system variables that display the `VAR` badge icon in
 /// command-line autocomplete and action lists.
 const SYSTEM_VARIABLES: &[&str] = &[
@@ -721,6 +759,7 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "ANGDIR",
     "ANNOALLVISIBLE",
     "ANNOAUTOSCALE",
+    "ANNOMONITOR",
     "APERTURE",
     "APSTATE",
     "ATTDIA",
@@ -755,6 +794,7 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "BVMODE",
     "CAMERADISPLAY",
     "CANNOSCALE",
+    "CANNOSCALEVALUE",
     "CCONSTRAINTFORM",
     "CDIMSTY",
     "CECOLOR",
@@ -778,6 +818,10 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "COLORTHEME",
     "COMMANDLINEFADETIME",
     "COMMANDLINEOPACITY",
+    "COMPARECOLORADDED",
+    "COMPARECOLORMODIFIED",
+    "COMPARECOLORREMOVED",
+    "COMPARETOLERANCE",
     "CONSTRAINTBARDISPLAY",
     "CONSTRAINTBARMODE",
     "CONSTRAINTINFER",
@@ -788,6 +832,32 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "CTAB",
     "CTABLESTYLE",
     "CURSORSIZE",
+    "DIVMESHBOXHEIGHT",
+    "DIVMESHBOXLENGTH",
+    "DIVMESHBOXWIDTH",
+    "DIVMESHCONEAXIS",
+    "DIVMESHCONEBASE",
+    "DIVMESHCONEHEIGHT",
+    "DIVMESHCYLAXIS",
+    "DIVMESHCYLBASE",
+    "DIVMESHCYLHEIGHT",
+    "DIVMESHPYRBASE",
+    "DIVMESHPYRHEIGHT",
+    "DIVMESHPYRLENGTH",
+    "DIVMESHSPHEREAXIS",
+    "DIVMESHSPHEREHEIGHT",
+    "DIVMESHTORUSPATH",
+    "DIVMESHTORUSSECTION",
+    "DIVMESHWEDGEHEIGHT",
+    "DIVMESHWEDGELENGTH",
+    "DIVMESHWEDGESLOPE",
+    "DIVMESHWEDGEWIDTH",
+    "FACETERDEVNORMAL",
+    "FACETERDEVSURFACE",
+    "FACETERMESHTYPE",
+    "FACETERSMOOTHLEV",
+    "HPNAME",
+    "MODEMACRO",
     "CURSORTYPE",
     "DELOBJ",
     "DGNFRAME",
@@ -807,6 +877,9 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "DXEVAL",
     "DYNCONSTRAINTDISPLAY",
     "DYNMODE",
+    "DYNPICOORDS",
+    "DYNPIFORMAT",
+    "DYNPIVIS",
     "ELEVATION",
     "ERSTATE",
     "EXPLMODE",
@@ -833,6 +906,7 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "HALOGAP",
     "HATCHLAYER",
     "HPASSOC",
+    "HPDLGMODE",
     "HPGAPTOL",
     "HYPERLINKBASE",
     "IMAGEFRAME",
@@ -852,7 +926,12 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "MENUBAR",
     "MIRRTEXT",
     "MLEADERLAYER",
+    "MSLTSCALE",
+    "LOGFILEMODE",
+    "LOGFILEPATH",
+    "SAVEFILEPATH",
     "MSOLESCALE",
+    "NAVVCUBEOPACITY",
     "OLEFRAME",
     "OLEHIDE",
     "OLEQUALITY",
@@ -874,8 +953,11 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "PDSIZE",
     "PELLIPSE",
     "PICKADD",
+    "PICKAUTO",
     "PICKBOX",
     "PICKDRAG",
+    "PICKFIRST",
+    "PICKLOCKED",
     "PICKSTYLE",
     "PLIMCHECK",
     "PLINEGEN",
@@ -909,6 +991,7 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "REGENMODE",
     "SAVETIME",
     "SDI",
+    "SELECTIONANNODISPLAY",
     "SELECTIONAREA",
     "SELECTIONAREAOPACITY",
     "SELECTIONCYCLING",
@@ -925,6 +1008,8 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "SKETCHINC",
     "SKPOLY",
     "SKTOLERANCE",
+    "SMOOTHMESHCONVERT",
+    "SMOOTHMESHMAXLEV",
     "SNAPANG",
     "SOLIDHIST",
     "SORTENTS",
@@ -937,10 +1022,16 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "SSMPOLLTIME",
     "SSMSHEETSTATUS",
     "SSMSTATE",
+    "STATUSBAR",
     "SURFACEASSOCIATIVITY",
+    "SURFACEAUTOTRIM",
+    "SURFACEMODELINGMODE",
+    "SURFTAB1",
+    "SURFTAB2",
     "SURFTYPE",
     "SURFU",
     "SURFV",
+    "TABLELAYER",
     "TEXTFILL",
     "TEXTLAYER",
     "TEXTQLTY",
@@ -953,7 +1044,11 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "REVCLOUDCREATEMODE",
     "REVCLOUDARCVARIANCE",
     "REVCLOUDGRIPS",
+    "REVCLOUDLAYER",
     "GROUPDISPLAYMODE",
+    "OFFSETGAPTYPE",
+    "MEASUREMODE",
+    "MATCHMODE",
     "REVCLOUDAPPROXARCLEN",
     "TXT2MTXTCOMBINEMTEXT",
     "TXT2MTXTLINESPACING",
@@ -969,15 +1064,22 @@ const SYSTEM_VARIABLES: &[&str] = &[
     "USERI",
     "USERR",
     "USRTIMER",
+    "VIEWPORTLAYER",
     "VISRETAIN",
+    "VPCONTROL",
+    "VPHIGHLIGHT",
+    "VPHIGHLIGHTOPACITY",
     "VSCURRENT",
     "VSEDGECOLOR",
+    "VSEDGESMOOTH",
+    "VSOCCLUDEDEDGES",
     "WINDOWAREACOLOR",
     "WINDOWSAREACOLOR",
     "WIPEOUTFRAME",
     "WORLDVIEW",
     "XCLIPFRAME",
     "XDWGFADECTL",
+    "LAYLOCKFADECTL",
     "XEDIT",
     "XFADECTL",
     "XREFLAYER",
@@ -1004,13 +1106,104 @@ pub fn command_icon(command: &str) -> Option<&'static [u8]> {
 mod tests {
     use super::*;
 
+    /// The Paste dropdown lists its five variants, each with its own icon,
+    /// which every other place showing the command uses too; the face is
+    /// plain Paste.
+    #[test]
+    fn paste_variants_have_their_own_icons() {
+        use crate::modules::draw::clipboard::paste;
+        let bytes = |icon: IconKind| match icon {
+            IconKind::Svg(bytes) => bytes,
+            IconKind::Glyph(_) => panic!("paste icons are SVG"),
+        };
+        let commands: Vec<&str> = paste::MENU_ITEMS.iter().map(|(cmd, _, _)| *cmd).collect();
+        assert_eq!(
+            commands,
+            [
+                "PASTECLIP",
+                "PASTEORIG",
+                "PASTEBLOCK",
+                "PASTEASHYPERLINK",
+                "PASTESPEC"
+            ]
+        );
+        let icons: Vec<&[u8]> = paste::MENU_ITEMS
+            .iter()
+            .map(|(_, _, icon)| bytes(*icon))
+            .collect();
+        for (n, a) in icons.iter().enumerate() {
+            for b in &icons[n + 1..] {
+                assert_ne!(a, b, "two Paste variants share an icon");
+            }
+        }
+        assert_eq!(bytes(paste::ICON), icons[0], "the face is plain Paste");
+        for (command, icon) in commands.iter().zip(&icons) {
+            assert_eq!(command_icon(command), Some(*icon), "{command}");
+            assert!(
+                crate::command::all_registered_command_names().contains(command),
+                "{command} runs"
+            );
+        }
+    }
+
+    /// Authoring Palettes shows its own icon wherever the command appears
+    /// (ribbon, command search, QAT; the dock tab is tested in `ui::dock`);
+    /// Tool Palettes and Editor Settings keep the plain tool palette.
+    #[test]
+    fn authoring_palettes_have_their_own_icon() {
+        let authoring = crate::icon_assets::AUTHORING_PALETTES;
+        for command in ["BAUTHORPALETTE", "BAUTHORPALETTECLOSE"] {
+            assert_eq!(command_icon(command), Some(authoring), "{command}");
+        }
+        let tool_palettes: &[u8] = include_bytes!("../../assets/icons/tool_palettes.svg");
+        assert_ne!(authoring, tool_palettes);
+        for command in ["TOOLPALETTES", "BESETTINGS"] {
+            assert_eq!(command_icon(command), Some(tool_palettes), "{command}");
+        }
+    }
+
+    /// The three revision cloud types each show their own icon, in the
+    /// Revision Cloud dropdown and wherever else the command appears; the
+    /// dropdown face shows the Rectangular cloud until another type is chosen.
+    #[test]
+    fn revision_cloud_types_have_their_own_icons() {
+        let mut found = None;
+        for module in all_modules() {
+            for group in module.ribbon_groups() {
+                for item in &group.tools {
+                    if let RibbonItem::LargeDropdown {
+                        id: "REVCLOUD",
+                        icon,
+                        items,
+                        ..
+                    } = item
+                    {
+                        found = Some((*icon, items.clone()));
+                    }
+                }
+            }
+        }
+        let (face, items) = found.expect("the Revision Cloud dropdown");
+        let bytes = |icon: IconKind| match icon {
+            IconKind::Svg(bytes) => bytes,
+            IconKind::Glyph(_) => panic!("revision cloud icons are SVG"),
+        };
+        let icons: Vec<&[u8]> = items.iter().map(|(_, _, icon)| bytes(*icon)).collect();
+        assert_eq!(icons.len(), 3);
+        assert_ne!(icons[0], icons[1]);
+        assert_ne!(icons[0], icons[2]);
+        assert_ne!(icons[1], icons[2]);
+        assert_eq!(bytes(face), icons[0], "the face starts as Rectangular");
+        for ((command, _, _), icon) in items.iter().zip(&icons) {
+            assert_eq!(command_icon(command), Some(*icon), "{command}");
+        }
+    }
+
     #[test]
     fn command_aliases_and_variants_resolve_target_icons() {
         for (alias, target) in [
             ("RECTANG", "RECT"),
             ("REVCLOUD_RECTANGULAR", "REVCLOUD"),
-            ("REVCLOUD_POLYGONAL", "REVCLOUD"),
-            ("REVCLOUD_FREEHAND", "REVCLOUD"),
             ("POLYGON", "POLY"),
             ("ARC", "ARC_3P"),
             ("PASTE", "PASTECLIP"),
@@ -1043,7 +1236,6 @@ mod tests {
             ("SECTIONCULL", "SECTIONPLANE"),
             ("FLATTEN", "FLATSHOT"),
             ("INF", "INTERFERE"),
-            ("CONVTOSURFACE", "THICKEN"),
             ("BPARAMETER", "PARAMETERS"),
             ("BACTIONTOOL", "BACTION"),
             ("BLOOKUPTABLE", "TABLE"),
@@ -1110,17 +1302,8 @@ mod tests {
 
         // System variables and SETVAR must resolve to the VAR badge icon.
         for sysvar in [
-            "SETVAR",
-            "AUPREC",
-            "LUPREC",
-            "PDMODE",
-            "PDSIZE",
-            "AFLAGS",
-            "PICKBOX",
-            "SAVETIME",
-            "ANGDIR",
-            "INSUNITS",
-            "TILEMODE",
+            "SETVAR", "AUPREC", "LUPREC", "PDMODE", "PDSIZE", "AFLAGS", "PICKBOX", "SAVETIME",
+            "ANGDIR", "INSUNITS", "TILEMODE",
         ] {
             let icon = command_icon(sysvar);
             assert_eq!(
@@ -1166,15 +1349,7 @@ pub static QUAD_ENTITY_COMMANDS: &[(&str, &[&str])] = &[
     (
         "LwPolyline",
         &[
-            "MOVE",
-            "COPY",
-            "ROTATE",
-            "SCALE",
-            "MIRROR",
-            "PEDIT",
-            "OFFSET",
-            "EXPLODE",
-            "ERASE",
+            "MOVE", "COPY", "ROTATE", "SCALE", "MIRROR", "PEDIT", "OFFSET", "EXPLODE", "ERASE",
         ],
     ),
     (
@@ -1191,7 +1366,9 @@ pub static QUAD_ENTITY_COMMANDS: &[(&str, &[&str])] = &[
     ),
     (
         "Circle",
-        &["MOVE", "COPY", "ROTATE", "SCALE", "MIRROR", "OFFSET", "ERASE"],
+        &[
+            "MOVE", "COPY", "ROTATE", "SCALE", "MIRROR", "OFFSET", "ERASE",
+        ],
     ),
     (
         "Arc",
@@ -1235,7 +1412,15 @@ pub static QUAD_ENTITY_COMMANDS: &[(&str, &[&str])] = &[
     ),
     (
         "Point",
-        &["MOVE", "COPY", "ROTATE", "SCALE", "MATCHPROP", "LIST", "ERASE"],
+        &[
+            "MOVE",
+            "COPY",
+            "ROTATE",
+            "SCALE",
+            "MATCHPROP",
+            "LIST",
+            "ERASE",
+        ],
     ),
     (
         "MText",
@@ -1254,14 +1439,7 @@ pub static QUAD_ENTITY_COMMANDS: &[(&str, &[&str])] = &[
     (
         "Text",
         &[
-            "MOVE",
-            "COPY",
-            "ROTATE",
-            "SCALE",
-            "MIRROR",
-            "TEXTEDIT",
-            "TXT2MTXT",
-            "ERASE",
+            "MOVE", "COPY", "ROTATE", "SCALE", "MIRROR", "TEXTEDIT", "TXT2MTXT", "ERASE",
         ],
     ),
     (
@@ -1308,29 +1486,27 @@ pub static QUAD_ENTITY_COMMANDS: &[(&str, &[&str])] = &[
             "CLIP",
             "BEDIT",
             "REFEDIT",
+            "RESETBLOCK",
             "ERASE",
         ],
     ),
     (
         "MultiLeader",
-        &["MOVE", "COPY", "ROTATE", "SCALE", "MIRROR", "EXPLODE", "ERASE"],
+        &[
+            "MOVE", "COPY", "ROTATE", "SCALE", "MIRROR", "EXPLODE", "ERASE",
+        ],
     ),
     (
         "Leader",
         &[
-            "MOVE",
-            "COPY",
-            "ROTATE",
-            "SCALE",
-            "MIRROR",
-            "LEADER",
-            "EXPLODE",
-            "ERASE",
+            "MOVE", "COPY", "ROTATE", "SCALE", "MIRROR", "LEADER", "EXPLODE", "ERASE",
         ],
     ),
     (
         "Table",
-        &["MOVE", "COPY", "ROTATE", "SCALE", "TABLEDIT", "EXPLODE", "ERASE"],
+        &[
+            "MOVE", "COPY", "ROTATE", "SCALE", "TABLEDIT", "EXPLODE", "ERASE",
+        ],
     ),
     (
         "Viewport",
@@ -1356,7 +1532,10 @@ pub static QUAD_ENTITY_COMMANDS: &[(&str, &[&str])] = &[
 /// plugins using their own `class_id` casing still resolve. Unknown keys give
 /// an empty slice.
 pub fn quad_entity_commands(type_key: &str) -> &'static [&'static str] {
-    if let Some((_, cmds)) = QUAD_ENTITY_COMMANDS.iter().find(|(key, _)| *key == type_key) {
+    if let Some((_, cmds)) = QUAD_ENTITY_COMMANDS
+        .iter()
+        .find(|(key, _)| *key == type_key)
+    {
         return cmds;
     }
     QUAD_ENTITY_COMMANDS
@@ -1372,15 +1551,7 @@ pub static QUAD_NO_SELECTION_COMMAND_GROUPS: &[(&str, &[&str])] = &[
     (
         "Draw",
         &[
-            "LINE",
-            "CIRCLE",
-            "ARC",
-            "ELLIPSE",
-            "RECT",
-            "PLINE",
-            "SPLINE",
-            "POINT",
-            "HATCH",
+            "LINE", "CIRCLE", "ARC", "ELLIPSE", "RECT", "PLINE", "SPLINE", "POINT", "HATCH",
             "REVCLOUD",
         ],
     ),
@@ -1400,10 +1571,7 @@ pub static QUAD_NO_SELECTION_COMMAND_GROUPS: &[(&str, &[&str])] = &[
         "Annotate",
         &["TEXT", "MTEXT", "LEADER", "MLEADER", "TABLE", "ATTDEF"],
     ),
-    (
-        "Block",
-        &["INSERT", "BEDIT", "ATTEDIT", "XATTACH"],
-    ),
+    ("Block", &["INSERT", "BEDIT", "ATTEDIT", "XATTACH"]),
 ];
 
 /// The No Selection quad's tab groups (label + creation commands).
@@ -1471,7 +1639,10 @@ mod quad_registry_tests {
         assert!(!line.is_empty());
         assert_eq!(quad_entity_commands("line"), line);
         assert_eq!(quad_entity_commands("LINE"), line);
-        assert_eq!(quad_entity_commands("lwPOLYLINE"), quad_entity_commands("LwPolyline"));
+        assert_eq!(
+            quad_entity_commands("lwPOLYLINE"),
+            quad_entity_commands("LwPolyline")
+        );
         assert_eq!(quad_entity_commands("Hatch"), quad_entity_commands("HATCH"));
         assert!(quad_entity_commands("NotAnEntity").is_empty());
         assert!(quad_entity_commands("").is_empty());

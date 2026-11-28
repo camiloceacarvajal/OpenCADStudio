@@ -20,17 +20,11 @@
 
 use super::OpenCADStudio;
 use rustc_hash::FxHashMap;
-mod pgp;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
-
-/// The shipped default alias file, embedded at compile time. Its aliases live in
-/// `assets/ocad.pgp` — not in Rust — so the defaults are just data in the same
-/// format the user edits. On first launch this text is written verbatim to the
-/// user's config folder (comments and all) as the starting `ocad.pgp`; only that
-/// user copy is read thereafter. This embedded copy is the first-run seed /
-/// factory default.
-const DEFAULT_ALIASES_PGP: &str = include_str!("../../assets/ocad.pgp");
+pub(crate) use crate::command::aliases::{
+    default_alias_rows, default_map, parse_pgp, pgp, DEFAULT_ALIASES_PGP,
+};
 
 /// Path to the user's alias file, `<config>/ocad.pgp`. `None` when the platform
 /// config base can't be resolved (headless, no `HOME`).
@@ -85,8 +79,9 @@ const WEB_ALIAS_KEY: &str = "opencadstudio.aliases";
 /// version 11 IO (INSERTOBJ); version 12 DLU (DATALINKUPDATE); version 13 SP
 /// (SPELL); version 14 the multileader set (MLE, LEAD; LE and MLA retargeted,
 /// MLR / MLAL / QL dropped); version 15 TS (TABLESTYLE) and CT (CTABLESTYLE);
-/// version 16 dropped WO (WIPEOUT has no alias).
-const DEFAULT_ALIASES_VERSION: u32 = 16;
+/// version 16 dropped WO (WIPEOUT has no alias); version 17 DDLTYPE
+/// (LINETYPE); version 19 DST, DDIM and DIMSTY (DIMSTYLE).
+const DEFAULT_ALIASES_VERSION: u32 = 19;
 
 #[cfg(target_arch = "wasm32")]
 const WEB_ALIAS_VERSION_KEY: &str = "opencadstudio.aliases.version";
@@ -124,6 +119,8 @@ fn introduced_at(version: u32) -> &'static [(&'static str, &'static str)] {
         13 => &[("SP", "SPELL")],
         14 => &[("MLE", "MLEADEREDIT"), ("LEAD", "LEADER")],
         15 => &[("TS", "TABLESTYLE"), ("CT", "CTABLESTYLE")],
+        17 => &[("DDLTYPE", "LINETYPE")],
+        19 => &[("DST", "DIMSTYLE"), ("DDIM", "DIMSTYLE"), ("DIMSTY", "DIMSTYLE")],
         _ => &[],
     }
 }
@@ -141,6 +138,7 @@ fn retargeted_at(version: u32) -> &'static [(&'static str, &'static str, &'stati
             ("QL", "QLEADER", ""),
         ],
         16 => &[("WO", "WIPEOUT", "")],
+        18 => &[("T", "TEXT", "MTEXT")],
         _ => &[],
     }
 }
@@ -156,7 +154,10 @@ fn migrate_aliases(stored: &mut FxHashMap<String, String>, from_version: u32) ->
     let mut changed = false;
     for version in from_version + 1..=DEFAULT_ALIASES_VERSION {
         for (alias, old, new) in retargeted_at(version) {
-            if stored.get(*alias).is_some_and(|cmd| cmd.eq_ignore_ascii_case(old)) {
+            if stored
+                .get(*alias)
+                .is_some_and(|cmd| cmd.eq_ignore_ascii_case(old))
+            {
                 if new.is_empty() {
                     stored.remove(*alias);
                 } else {
@@ -177,13 +178,6 @@ fn migrate_aliases(stored: &mut FxHashMap<String, String>, from_version: u32) ->
     changed
 }
 
-/// Parse `.pgp` text into an `alias → command` map, both uppercased. Skips blank
-/// lines and `;` comments; tolerates a leading `*` on the command and arbitrary
-/// whitespace padding.
-fn parse_pgp(body: &str) -> FxHashMap<String, String> {
-    pgp::parse(body).into_iter().collect()
-}
-
 /// Serialize an `alias → command` map to `.pgp` text with a header and aligned
 /// columns, sorted by alias for a stable, diffable file.
 pub(super) fn to_pgp(map: &FxHashMap<String, String>) -> String {
@@ -200,19 +194,6 @@ pub(super) fn to_pgp(map: &FxHashMap<String, String>) -> String {
     out
 }
 
-/// The built-in defaults, parsed from the embedded `.pgp`. Used when no user
-/// file exists yet (or can't be reached, e.g. wasm).
-fn default_map() -> FxHashMap<String, String> {
-    parse_pgp(DEFAULT_ALIASES_PGP)
-}
-
-/// Sorted factory-default rows for the ALIASEDIT reset action.
-pub(crate) fn default_alias_rows() -> Vec<(String, String)> {
-    let mut rows: Vec<(String, String)> = default_map().into_iter().collect();
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    rows
-}
-
 /// Load the alias table at boot. Native reads `ocad.pgp`; web reads the same
 /// text from `localStorage`. Missing or unavailable storage falls back to the
 /// embedded defaults.
@@ -224,7 +205,7 @@ pub(super) fn load_aliases() -> FxHashMap<String, String> {
         let Some(path) = alias_file_path() else {
             return default_map();
         };
-        return match std::fs::read_to_string(&path) {
+        match std::fs::read_to_string(&path) {
             Ok(body) => {
                 let mut map = parse_pgp(&body);
                 let seen = alias_version_file_path()
@@ -258,7 +239,7 @@ pub(super) fn load_aliases() -> FxHashMap<String, String> {
                 }
                 default_map()
             }
-        };
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -303,7 +284,7 @@ pub(super) fn save_map(map: &FxHashMap<String, String>) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        return std::fs::write(path, to_pgp(map));
+        std::fs::write(path, to_pgp(map))
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -320,10 +301,40 @@ pub(super) fn save_map(map: &FxHashMap<String, String>) -> std::io::Result<()> {
     }
 }
 
+/// Workbook rows (alias, command) as PGP lines; Export's header row is left out.
+fn alias_rows_as_pgp(rows: &[Vec<String>]) -> String {
+    let header = |cell: &str, english: &str, local: &str| {
+        cell.eq_ignore_ascii_case(english) || cell == local
+    };
+    let (alias, command) = (crate::t!("Alias"), crate::t!("Command"));
+    let mut text = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        let cell = |k: usize| row.get(k).map_or("", |c| c.trim());
+        if i == 0 && header(cell(0), "Alias", &alias) && header(cell(1), "Command", &command) {
+            continue;
+        }
+        text.push_str(&format!("{},*{}\n", cell(0), cell(1)));
+    }
+    text
+}
+
 impl OpenCADStudio {
     /// Merge into the working buffer only. Apply persists; closing can discard.
     pub(super) fn import_alias_pgp(&mut self, bytes: &[u8]) {
-        let parsed = pgp::parse(&pgp::decode(bytes));
+        // A workbook is the two columns Export writes (#3444): read its rows
+        // as PGP lines so they pass the same checks.
+        let text = if bytes.starts_with(b"PK\x03\x04") {
+            match crate::app::annotation_data::workbook_first_sheet_rows(bytes) {
+                Ok(rows) => alias_rows_as_pgp(&rows),
+                Err(error) => {
+                    self.command_line.push_error(&format!("PGP: {error}"));
+                    return;
+                }
+            }
+        } else {
+            pgp::decode(bytes)
+        };
+        let parsed = pgp::parse(&text);
         let known = crate::command::all_registered_command_names();
         let mut rows: FxHashMap<String, String> = self
             .alias_editor_rows
@@ -372,17 +383,27 @@ impl OpenCADStudio {
     /// unchanged. Keyed uppercase so lowercase aliases from scripts/plugins
     /// (which bypass the command line's verb-uppercasing) still resolve.
     pub(super) fn resolve_alias(&self, cmd: &str) -> Option<String> {
-        if self.command_aliases.is_empty() {
-            return None;
-        }
         let (verb, rest) = match cmd.split_once(char::is_whitespace) {
             Some((v, r)) => (v, Some(r)),
             None => (cmd, None),
         };
-        let canon = self.command_aliases.get(&verb.to_uppercase())?;
+        let upper = verb.to_uppercase();
+        let canon = match self.command_aliases.get(&upper) {
+            Some(canon) => canon.clone(),
+            // Localized command names (LINEA, CIRCULO, -CAPA…) type straight in,
+            // keeping any `_` / `.` prefix for the dispatch below.
+            None => {
+                let name = upper.trim_start_matches(['_', '.']);
+                let english = pgp::canonical(name);
+                if english == name {
+                    return None;
+                }
+                format!("{}{english}", &upper[..upper.len() - name.len()])
+            }
+        };
         Some(match rest {
             Some(r) => format!("{canon} {r}"),
-            None => canon.clone(),
+            None => canon,
         })
     }
 

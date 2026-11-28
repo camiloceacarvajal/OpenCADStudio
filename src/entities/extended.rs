@@ -1,21 +1,22 @@
 use crate::t;
-use codec::entities::{
+use document::entities::{
     ArcAlignedTextData, ExtendedEntity, ExtendedEntityData, GeoPositionMarkerData, PointCloudData,
     PointCloudExData, RemoteTextData, SectionObjectData,
 };
-use codec::types::{Handle, Transform, Vector3};
-use codec::xdata::{ExtendedDataRecord, XDataValue};
+use document::types::{Handle, Transform, Vector3};
+use document::xdata::{ExtendedDataRecord, XDataValue};
 
-use crate::command::EntityTransform;
 use crate::entities::common::{
     center_grip, edit_angle_prop, edit_prop, parse_f64, ro_prop, square_grip,
 };
 use crate::entities::traits::{Grippable, PropertyEditable, RenderConvertible, Transformable};
-use crate::scene::convert::acad_to_render::{RenderEntity, RenderObject};
-use crate::scene::model::object::{
+use crate::entities::transform::EntityTransform;
+use crate::display::render_entity::{RenderEntity, RenderObject};
+use crate::entities::object::{
     GripApply, GripDef, GripMenuAction, GripMenuItem, PropSection, PropValue, Property,
 };
-use crate::scene::model::wire_model::SnapHint;
+use crate::display::wire_model::SnapHint;
+use glam::DVec3;
 
 const NAN: [f64; 3] = [f64::NAN; 3];
 const SECTION_SLICE_APP: &str = "IsSlice";
@@ -182,7 +183,7 @@ fn normalized(value: Vector3, fallback: Vector3) -> Vector3 {
 
 fn plane_axes(normal: Vector3) -> (Vector3, Vector3, Vector3) {
     let normal = normalized(normal, Vector3::UNIT_Z);
-    let (x, y) = crate::scene::view::transform::ocs_axes((normal.x, normal.y, normal.z));
+    let (x, y) = crate::entities::transform::ocs_axes((normal.x, normal.y, normal.z));
     (
         Vector3::new(x.0, x.1, x.2),
         Vector3::new(y.0, y.1, y.2),
@@ -215,7 +216,7 @@ fn append_planar_text(
     let (cos, sin) = rotation.sin_cos();
     let baseline = axis_x * cos + axis_y * sin;
     let upward = axis_y * cos - axis_x * sin;
-    let (strokes, _) = crate::scene::text::lff::tessellate_text_ex(
+    let (strokes, _) = crate::text::lff::tessellate_text_ex(
         [0.0, 0.0],
         height.abs() as f32,
         0.0,
@@ -242,14 +243,18 @@ fn append_planar_text(
 /// the arc and as wide as its font makes it, so TrueType letters fill like
 /// any TEXT (#2444).
 fn arc_aligned_text_render(data: &ArcAlignedTextData) -> RenderEntity {
-    use crate::scene::convert::acad_to_render::{GlyphRun, TextStroke};
+    use crate::display::render_entity::{GlyphRun, TextStroke};
     let center = data.center;
     let mut runs = Vec::new();
     if !(data.text.is_empty() || data.radius.abs() < 1e-12 || data.text_size.abs() < 1e-12) {
         let (axis_x, axis_y, normal) = plane_axes(data.normal);
         // The centre in the text plane's own coordinates.
         let dot = |a: Vector3, b: Vector3| a.x * b.x + a.y * b.y + a.z * b.z;
-        let (cx, cy, elevation) = (dot(center, axis_x), dot(center, axis_y), dot(center, normal));
+        let (cx, cy, elevation) = (
+            dot(center, axis_x),
+            dot(center, axis_y),
+            dot(center, normal),
+        );
         let size = data.text_size.abs();
         let x_scale = data.x_scale.abs().max(0.01);
         // Outward text stands on the arc reading clockwise; inward text hangs
@@ -330,7 +335,7 @@ fn arc_aligned_text_render(data: &ArcAlignedTextData) -> RenderEntity {
             ];
             let rotation = ty.atan2(tx) as f32;
             let value = character.to_string();
-            let (strokes, fill_tris) = crate::scene::text::lff::tessellate_text_ex(
+            let (strokes, fill_tris) = crate::text::lff::tessellate_text_ex(
                 [0.0, 0.0],
                 size as f32,
                 rotation,
@@ -344,7 +349,7 @@ fn arc_aligned_text_render(data: &ArcAlignedTextData) -> RenderEntity {
                 origin,
                 color: None,
                 fill_tris,
-                plane: crate::scene::convert::acad_to_render::ocs_text_plane(
+                plane: crate::display::render_entity::ocs_text_plane(
                     data.normal,
                     origin,
                     elevation,
@@ -366,7 +371,10 @@ fn arc_aligned_text_render(data: &ArcAlignedTextData) -> RenderEntity {
     RenderEntity {
         pick_tris: Vec::new(),
         object: RenderObject::Text(runs),
-        snap_pts: vec![(glam::DVec3::new(center.x, center.y, center.z), SnapHint::Center)],
+        snap_pts: vec![(
+            glam::DVec3::new(center.x, center.y, center.z),
+            SnapHint::Center,
+        )],
         tangent_geoms: vec![],
         key_vertices: vec![[center.x, center.y, center.z]],
         fill_tris: vec![],
@@ -552,10 +560,10 @@ fn point_cloud_clip_lines(data: &PointCloudData) -> Vec<[f64; 3]> {
 /// The cloud's extents box, placed in the drawing. Its points are drawn from
 /// the scan file; the box only picks the cloud, unless the file cannot be
 /// found: then the box shows, with the saved path written across it.
-fn point_cloud_ex_lines(data: &PointCloudExData, document: &codec::Document) -> Vec<[f64; 3]> {
+fn point_cloud_ex_lines(data: &PointCloudExData, document: &document::Document) -> Vec<[f64; 3]> {
     let mut points = point_cloud_ex_box(data);
-    if crate::scene::model::point_cloud::resolve_source(document, data).is_none() {
-        let saved = crate::scene::model::point_cloud::definition(document, data)
+    if crate::entities::point_cloud::resolve_source(document, data).is_none() {
+        let saved = crate::entities::point_cloud::definition(document, data)
             .map(|definition| definition.source_filename.clone())
             .unwrap_or_default();
         append_missing_cloud_label(&mut points, data, &saved);
@@ -564,7 +572,7 @@ fn point_cloud_ex_lines(data: &PointCloudExData, document: &codec::Document) -> 
 }
 
 fn point_cloud_ex_box(data: &PointCloudExData) -> Vec<[f64; 3]> {
-    let corners = codec::entities::point_cloud_ex_corners(data).map(|c| [c.x, c.y, c.z]);
+    let corners = document::entities::point_cloud_ex_corners(data).map(|c| [c.x, c.y, c.z]);
     let mut points = Vec::new();
     for a in 0..8 {
         for bit in [1, 2, 4] {
@@ -593,7 +601,7 @@ fn append_missing_cloud_label(points: &mut Vec<[f64; 3]>, data: &PointCloudExDat
     if text.is_empty() {
         return;
     }
-    let (strokes, _) = crate::scene::text::lff::tessellate_text_ex(
+    let (strokes, _) = crate::text::lff::tessellate_text_ex(
         [0.0, 0.0],
         1.0,
         0.0,
@@ -624,7 +632,7 @@ fn append_missing_cloud_label(points: &mut Vec<[f64; 3]>, data: &PointCloudExDat
                     center[1] + (y as f64 - mid[1]) * scale,
                     min.z,
                 );
-                let p = codec::entities::point_cloud_ex_to_world(data, local);
+                let p = document::entities::point_cloud_ex_to_world(data, local);
                 [p.x, p.y, p.z]
             }),
         );
@@ -641,7 +649,7 @@ fn point_cloud_ex_clip_lines(data: &PointCloudExData) -> Vec<[f64; 3]> {
             // Crop points are kept in the cloud's own coordinates; the crop
             // runs along the normal of the plane its two directions span.
             let place = |p: Vector3| {
-                let w = codec::entities::point_cloud_ex_to_world(data, p);
+                let w = document::entities::point_cloud_ex_to_world(data, p);
                 [w.x, w.y, w.z]
             };
             // A circle is stored as its centre and a point on it.
@@ -675,7 +683,7 @@ pub(crate) fn point_cloud_frame_lines(entity: &ExtendedEntity) -> Option<Vec<[f6
     }
 }
 
-fn camera_lines(document: &codec::Document, view_handle: Handle) -> Vec<[f64; 3]> {
+fn camera_lines(document: &document::Document, view_handle: Handle) -> Vec<[f64; 3]> {
     // CAMERADISPLAY 0 hides every camera glyph.
     if !document.header.camera_display {
         return Vec::new();
@@ -717,9 +725,12 @@ fn camera_lines(document: &codec::Document, view_handle: Handle) -> Vec<[f64; 3]
     points
 }
 
-fn to_render(entity: &ExtendedEntity, document: &codec::Document) -> Option<RenderEntity> {
+fn to_render(entity: &ExtendedEntity, document: &document::Document) -> Option<RenderEntity> {
     if let ExtendedEntityData::ArcAlignedText(data) = &entity.data {
         return Some(arc_aligned_text_render(data));
+    }
+    if let ExtendedEntityData::Arch(data) = &entity.data {
+        return crate::entities::civil::render(data, entity.common.handle.value(), document);
     }
     let (points, snaps, keys): (Vec<[f64; 3]>, Vec<(glam::DVec3, SnapHint)>, Vec<[f64; 3]>) =
         match &entity.data {
@@ -1604,7 +1615,7 @@ pub(crate) fn validate_point_cloud_property(field: &str, value: &str) -> Result<
     Ok(())
 }
 
-fn semantic_properties(properties: &[codec::objects::SemanticProperty]) -> String {
+fn semantic_properties(properties: &[document::objects::SemanticProperty]) -> String {
     properties
         .iter()
         .map(|property| {
@@ -1617,12 +1628,128 @@ fn semantic_properties(properties: &[codec::objects::SemanticProperty]) -> Strin
         .join("\n")
 }
 
-fn reference_properties(references: &[codec::objects::ProxyObjectReference]) -> String {
+fn reference_properties(references: &[document::objects::ProxyObjectReference]) -> String {
     references
         .iter()
         .map(|reference| format!("{:X}: {:?}", reference.handle.value(), reference.kind))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A Civil 3D alignment's start station, design speeds and station
+/// equations (raw station back, then the station ahead; a down arrow for
+/// stations that decrease after it).
+fn alignment_properties(data: &document::classes::arch::ArchEntityData) -> Vec<crate::entities::object::Property> {
+    let mut props = Vec::new();
+    if let Some(name) = data.alignment_name() {
+        props.push(ro_prop(t!("Name").as_ref(), "ext_civil_name", name));
+    }
+    if let Some(kind) = data.alignment_type() {
+        props.push(ro_prop(t!("Alignment Type").as_ref(), "ext_civil_alignment_type", format!("{kind:?}")));
+    }
+    if let Some(criteria) = data.alignment_criteria() {
+        props.push(ro_prop(t!("Criteria-Based Design").as_ref(), "ext_civil_criteria", yes_no(criteria.criteria_based_design)));
+    }
+    if let Some(offset) = data.alignment_offset_parameters() {
+        let side = if offset.left { t!("Left") } else { t!("Right") };
+        props.push(ro_prop(t!("Offset").as_ref(), "ext_civil_offset", format!("{:.3} {side}", offset.offset)));
+    }
+    if let Some(start) = data.alignment_start_station() {
+        props.push(ro_prop(t!("Start Station").as_ref(), "ext_civil_start_station", format!("{start:.3}")));
+    }
+    let speeds = data.alignment_design_speeds();
+    if !speeds.is_empty() {
+        let text = speeds.iter().map(|s| format!("{:.3}: {}", s.station, s.speed)).collect::<Vec<_>>().join("\n");
+        props.push(ro_prop(t!("Design Speeds").as_ref(), "ext_civil_design_speeds", text));
+    }
+    let equations = data.alignment_station_equations();
+    if !equations.is_empty() {
+        let text = equations
+            .iter()
+            .map(|e| format!("{:.3} → {:.3}{}", e.raw, e.ahead, if e.increasing { "" } else { " ↓" }))
+            .collect::<Vec<_>>()
+            .join("\n");
+        props.push(ro_prop(t!("Station Equations").as_ref(), "ext_civil_station_equations", text));
+    }
+    props
+}
+
+fn yes_no(flag: bool) -> String {
+    if flag { t!("Yes") } else { t!("No") }.into_owned()
+}
+
+/// What a Civil 3D object of `kind` keeps beyond its geometry: names,
+/// design settings, sample line stations.
+fn civil_properties(data: &document::classes::arch::ArchEntityData, kind: document::classes::civil::CivilKind) -> Vec<crate::entities::object::Property> {
+    use document::classes::civil::CivilKind;
+    let named = |(name, description): (String, String)| {
+        let mut props = vec![ro_prop(t!("Name").as_ref(), "ext_civil_name", name)];
+        if !description.is_empty() {
+            props.push(ro_prop(t!("Description").as_ref(), "ext_civil_description", description));
+        }
+        props
+    };
+    match kind {
+        CivilKind::Alignment => alignment_properties(data),
+        CivilKind::Profile => {
+            let mut props: Vec<_> = data.profile_name().map(|name| ro_prop(t!("Name").as_ref(), "ext_civil_name", name)).into_iter().collect();
+            if let Some(criteria) = data.profile_criteria() {
+                props.push(ro_prop(t!("Criteria-Based Design").as_ref(), "ext_civil_criteria", yes_no(criteria.criteria_based_design)));
+            }
+            props
+        }
+        // A TIN surface's name ("EG" in the tutorials' Surface-2.dwg, the
+        // empty shell included).
+        CivilKind::TinSurface => data
+            .surface_name()
+            .map(|name| vec![ro_prop(t!("Name").as_ref(), "ext_civil_name", name)])
+            .unwrap_or_default(),
+        // A parcel's number and where its area label sits. The name itself
+        // needs the document (a stored name, else the style's name
+        // template) and is read in `crate::entities::civil::properties`.
+        CivilKind::Parcel => {
+            let mut props = Vec::new();
+            if let Some((number, _)) = data.parcel_face() {
+                props.push(ro_prop(t!("Number").as_ref(), "ext_civil_number", number.to_string()));
+            }
+            if let Some(at) = data.parcel_label() {
+                props.push(ro_prop(
+                    t!("Label Location").as_ref(),
+                    "ext_civil_label_location",
+                    format!("{:.3}, {:.3}", at.x, at.y),
+                ));
+            }
+            props
+        }
+        CivilKind::Other if data.dxf_name == "AECC_FEATURE_LINE" => data.feature_line_name().map(named).unwrap_or_default(),
+        // A pipe network part carries its name where its record's layout
+        // pins the name slot (the text after the record's
+        // `AeccNetworkPartDataField` groups), so renamed parts read too —
+        // the grammar read 2c545f67e asked this row to wait for.
+        CivilKind::Other if matches!(data.dxf_name.as_str(), "AECC_STRUCTURE" | "AECC_PIPE") => data
+            .network_part_name()
+            .filter(|name| !name.is_empty())
+            .map(|name| vec![ro_prop(t!("Name").as_ref(), "ext_civil_name", name)])
+            .unwrap_or_default(),
+        // The network's own name is its third text.
+        CivilKind::Other if data.dxf_name == "AECC_NETWORK" => data
+            .decode()
+            .strings
+            .get(2)
+            .filter(|name| !name.is_empty())
+            .map(|name| vec![ro_prop(t!("Name").as_ref(), "ext_civil_name", name.clone())])
+            .unwrap_or_default(),
+        CivilKind::SampleLineGroup => data
+            .sample_lines()
+            .map(|lines| {
+                vec![
+                    ro_prop(t!("Stations").as_ref(), "ext_civil_stations", lines.stations.len().to_string()),
+                    ro_prop(t!("Swath Width").as_ref(), "ext_civil_swath", format!("{:.3} / {:.3}", lines.left, lines.right)),
+                ]
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 fn properties(entity: &ExtendedEntity) -> Vec<PropSection> {
@@ -1636,13 +1763,28 @@ fn properties(entity: &ExtendedEntity) -> Vec<PropSection> {
             )],
         }],
         ExtendedEntityData::SectionObject(data) => section_properties(entity, data),
-        ExtendedEntityData::Arch(data) => vec![PropSection {
-            title: t!("Class").into_owned(),
-            props: vec![
-                ro_prop(t!("Class").as_ref(), "ext_arch_class", data.dxf_name.clone()),
-                ro_prop(t!("Kind").as_ref(), "ext_arch_kind", format!("{:?}", data.kind)),
-            ],
-        }],
+        ExtendedEntityData::Arch(data) => {
+            let mut props = vec![
+                ro_prop(
+                    t!("Class").as_ref(),
+                    "ext_arch_class",
+                    data.dxf_name.clone(),
+                ),
+                ro_prop(
+                    t!("Kind").as_ref(),
+                    "ext_arch_kind",
+                    data.civil_kind()
+                        .map_or_else(|| format!("{:?}", data.kind), |kind| format!("{kind:?}")),
+                ),
+            ];
+            if let Some(kind) = data.civil_kind() {
+                props.extend(civil_properties(data, kind));
+            }
+            vec![PropSection {
+                title: t!("Class").into_owned(),
+                props,
+            }]
+        }
         ExtendedEntityData::ArcAlignedText(data) => arc_text_properties(data),
         ExtendedEntityData::RemoteText(data) => remote_text_properties(data),
         ExtendedEntityData::GeoPositionMarker(data) => geo_marker_properties(data),
@@ -2071,7 +2213,7 @@ fn grips(entity: &ExtendedEntity) -> Vec<GripDef> {
                     id: SECTION_GRIP_STATE,
                     world: glam::DVec3::new(anchor.x, anchor.y, anchor.z),
                     is_midpoint: false,
-                    shape: crate::scene::model::object::GripShape::DropdownAdjacent,
+                    shape: crate::entities::object::GripShape::DropdownAdjacent,
                     dir: None,
                     axis: None,
                 });
@@ -2089,7 +2231,7 @@ fn grips(entity: &ExtendedEntity) -> Vec<GripDef> {
                     id: SECTION_GRIP_NORMAL,
                     world: glam::DVec3::new(center.x, center.y, center.z) - normal_world * offset,
                     is_midpoint: false,
-                    shape: crate::scene::model::object::GripShape::Triangle,
+                    shape: crate::entities::object::GripShape::Triangle,
                     dir: Some(-normal_world),
                     axis: Some(normal_world),
                 });
@@ -2138,7 +2280,7 @@ fn grips(entity: &ExtendedEntity) -> Vec<GripDef> {
 /// The move gizmo at a point cloud's insertion point: arrows 1-3 along X/Y/Z
 /// and squares 4-6 for the XY/YZ/ZX planes.
 pub(crate) fn point_cloud_gizmo_grips(data: &PointCloudExData) -> Vec<GripDef> {
-    use crate::scene::model::object::GripShape;
+    use crate::entities::object::GripShape;
     let world = glam::DVec3::new(data.ucs_origin.x, data.ucs_origin.y, data.ucs_origin.z);
     (0..3u8)
         .map(|k| GripDef {
@@ -2147,7 +2289,7 @@ pub(crate) fn point_cloud_gizmo_grips(data: &PointCloudExData) -> Vec<GripDef> {
             is_midpoint: true,
             shape: GripShape::GizmoAxis(k),
             dir: None,
-            axis: Some(crate::scene::pick::grip::gizmo_axis(k)),
+            axis: Some(crate::entities::extended::gizmo_axis(k)),
         })
         .chain((0..3u8).map(|k| GripDef {
             id: 4 + k as usize,
@@ -2281,7 +2423,7 @@ fn section_plane_edge_grips(data: &SectionObjectData) -> Vec<GripDef> {
             id,
             world: glam::DVec3::new(world.x, world.y, world.z),
             is_midpoint: false,
-            shape: crate::scene::model::object::GripShape::Rectangle,
+            shape: crate::entities::object::GripShape::Rectangle,
             dir: Some(glam::DVec3::new(edge.x, edge.y, edge.z)),
             axis: axis.map(|axis| glam::DVec3::new(axis.x, axis.y, axis.z)),
         })
@@ -2357,7 +2499,7 @@ fn entity_transform(transform: &EntityTransform) -> Transform {
             p2,
             working_normal,
         } => {
-            crate::scene::view::transform::reflection_about_working_line(*p1, *p2, *working_normal)
+            crate::entities::transform::reflection_about_working_line(*p1, *p2, *working_normal)
         }
         EntityTransform::Affine(transform) => *transform,
     }
@@ -2454,11 +2596,11 @@ fn apply_transform(entity: &mut ExtendedEntity, requested: &EntityTransform) {
             data.radius *= scale;
             data.landing_gap *= scale;
             if let Some(text) = data.embedded_mtext.as_mut() {
-                codec::Entity::apply_transform(text, &transform);
+                document::Entity::apply_transform(text, &transform);
             }
         }
         ExtendedEntityData::CoordinationModel(data) => {
-            let mut matrix = codec::types::Matrix4::zero();
+            let mut matrix = document::types::Matrix4::zero();
             for row in 0..4 {
                 for column in 0..4 {
                     matrix.m[row][column] = data.transform[row * 4 + column];
@@ -2531,7 +2673,7 @@ fn apply_transform(entity: &mut ExtendedEntity, requested: &EntityTransform) {
 }
 
 impl RenderConvertible for ExtendedEntity {
-    fn to_render(&self, document: &codec::Document) -> Option<RenderEntity> {
+    fn to_render(&self, document: &document::Document) -> Option<RenderEntity> {
         to_render(self, document)
     }
 }
@@ -2628,11 +2770,15 @@ impl Transformable for ExtendedEntity {
     }
 }
 
+pub fn gizmo_axis(k: u8) -> DVec3 {
+    [DVec3::X, DVec3::Y, DVec3::Z][k as usize % 3]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codec::entities::EntityCommon;
-    use codec::types::Color;
+    use document::entities::EntityCommon;
+    use document::types::Color;
 
     #[test]
     fn reselecting_slice_keeps_its_depth() {

@@ -1,10 +1,11 @@
 //! Coordinates and feature identity shared by viewport acquisition and dimensions.
 
-use codec::types::Handle;
+use document::types::Handle;
 use glam::{DMat3, DVec2, DVec3};
 
-use crate::command::DimensionAssociationSource;
+use crate::snap::DimensionAssociationSource;
 use crate::snap::SnapType;
+pub use crate::entities::viewport::MeasurementScale;
 
 /// Planar orthographic mapping between a layout viewport's paper rectangle and
 /// the model plane it displays. Handles pan (`model_target` / `paper_center`),
@@ -183,21 +184,13 @@ impl AcceptedSnap {
     }
 }
 
-/// Length dimensions store raw distances in their owning space. The displayed
-/// value uses `user_lfac * viewport_compensation`; angular dimensions are exempt.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MeasurementScale {
-    pub user_lfac: f64,
-    pub viewport_compensation: f64,
-}
-
 impl MeasurementScale {
     /// OCS bookkeeping keeps user scaling separate from the changing viewport
     /// scale. Standard DIMLFAC still carries the full factor for other readers.
     pub const APP_ID: &'static str = "OCS_VIEWPORT_MEASUREMENT";
 
-    pub fn read(data: &codec::xdata::ExtendedData) -> Option<Self> {
-        use codec::xdata::XDataValue;
+    pub fn read(data: &document::xdata::ExtendedData) -> Option<Self> {
+        use document::xdata::XDataValue;
         let record = data.get_record(Self::APP_ID)?;
         let [XDataValue::Integer16(1), XDataValue::Real(user), XDataValue::Real(compensation)] =
             record.values.as_slice()
@@ -213,8 +206,8 @@ impl MeasurementScale {
         })
     }
 
-    pub fn write_to_entity(self, entity: &mut codec::EntityType) {
-        use codec::xdata::{ExtendedData, ExtendedDataRecord, XDataValue};
+    pub fn write_to_entity(self, entity: &mut document::EntityType) {
+        use document::xdata::{ExtendedData, ExtendedDataRecord, XDataValue};
         crate::entities::dim_override::set_on_entity(
             entity,
             crate::entities::dim_override::DIMLFAC,

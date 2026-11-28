@@ -1,15 +1,13 @@
-use codec::entities::Tolerance;
+use document::entities::Tolerance;
 
-use crate::command::EntityTransform;
 use crate::entities::common::{edit_prop as edit, ro_prop as ro, square_grip};
 use crate::entities::traits::{Grippable, PropertyEditable, RenderConvertible, Transformable};
-use crate::scene::convert::acad_to_render::{
-    GlyphRun, RenderEntity, RenderObject, TextPlane, TextStroke,
-};
-use crate::scene::model::object::{GripApply, GripDef, PropSection, PropValue, Property};
-use crate::scene::model::wire_model::SnapHint;
-use crate::scene::text::lff;
-use crate::scene::view::transform;
+use crate::entities::transform::EntityTransform;
+use crate::display::render_entity::{GlyphRun, RenderEntity, RenderObject, TextPlane, TextStroke};
+use crate::entities::object::{GripApply, GripDef, PropSection, PropValue, Property};
+use crate::display::wire_model::SnapHint;
+use crate::text::lff;
+use crate::entities::transform;
 use crate::t;
 
 // ── GDT text parser ───────────────────────────────────────────────────────────
@@ -155,8 +153,8 @@ pub(crate) fn symbol_font_switch(inner: &str) -> Option<char> {
 /// every DWG-read tolerance to "Standard" and pick the wrong metrics.
 pub(crate) fn resolve_dim_style<'a>(
     tol: &Tolerance,
-    doc: &'a codec::Document,
-) -> Option<&'a codec::tables::DimStyle> {
+    doc: &'a document::Document,
+) -> Option<&'a document::tables::DimStyle> {
     if let Some(h) = tol.dimension_style_handle {
         if !h.is_null() {
             if let Some(s) = doc.dim_styles.iter().find(|s| s.handle == h) {
@@ -190,7 +188,7 @@ fn run_advance(text: &str, font: &str, height: f32, width_factor: f32, oblique: 
 /// Glyph geometry is authored against a 9-unit cap height, so a font's spacing
 /// scales with the character height like everything else.
 fn letter_spacing(font: &str, height: f32, width_factor: f32) -> f32 {
-    crate::scene::text::font_face::Face::resolve(font).letter_spacing() * height / 9.0
+    crate::text::font_face::Face::resolve(font).letter_spacing() * height / 9.0
         * width_factor
 }
 
@@ -255,7 +253,7 @@ struct TolCell {
 ///     `GlyphRun` so the cell renders as SDF text (frame stays geometry).
 fn tessellate_tolerance(
     tol: &Tolerance,
-    doc: &codec::Document,
+    doc: &document::Document,
 ) -> (Vec<Vec<[f32; 2]>>, Vec<TolCell>) {
     if tol.text.is_empty() {
         return (vec![], vec![]);
@@ -321,7 +319,7 @@ fn tessellate_tolerance(
         |cell: &Cell| -> f32 { (content_width(cell, h, &text_style) + 2.0 * pad).max(min_cell_w) };
     let row_widths: Vec<Vec<f32>> = rows
         .iter()
-        .map(|row| row.iter().map(|c| cell_width(c)).collect())
+        .map(|row| row.iter().map(&cell_width).collect())
         .collect();
 
     let mut box_out: Vec<Vec<[f32; 2]>> = Vec::new();
@@ -418,7 +416,7 @@ fn tessellate_tolerance(
     (box_out, cells)
 }
 
-pub(crate) fn preview_strokes(tol: &Tolerance, doc: &codec::Document) -> Vec<Vec<[f32; 2]>> {
+pub(crate) fn preview_strokes(tol: &Tolerance, doc: &document::Document) -> Vec<Vec<[f32; 2]>> {
     tessellate_tolerance(tol, doc).0
 }
 
@@ -426,7 +424,7 @@ fn frame_basis(tol: &Tolerance) -> (glam::DVec3, glam::DVec3) {
     let normal =
         glam::DVec3::new(tol.normal.x, tol.normal.y, tol.normal.z).normalize_or(glam::DVec3::Z);
     let direction = glam::DVec3::new(tol.direction.x, tol.direction.y, tol.direction.z);
-    let fallback = crate::scene::view::transform::ocs_axes((normal.x, normal.y, normal.z)).0;
+    let fallback = crate::entities::transform::ocs_axes((normal.x, normal.y, normal.z)).0;
     let fallback = glam::DVec3::new(fallback.0, fallback.1, fallback.2);
     let x_axis = (direction - normal * direction.dot(normal)).normalize_or(fallback);
     let y_axis = normal.cross(x_axis).normalize_or(glam::DVec3::Y);
@@ -436,7 +434,7 @@ fn frame_basis(tol: &Tolerance) -> (glam::DVec3, glam::DVec3) {
 // ── RenderConvertible ──────────────────────────────────────────────────────────
 
 impl RenderConvertible for Tolerance {
-    fn to_render(&self, document: &codec::Document) -> Option<RenderEntity> {
+    fn to_render(&self, document: &document::Document) -> Option<RenderEntity> {
         if self.text.is_empty() {
             return None;
         }
@@ -467,14 +465,14 @@ impl RenderConvertible for Tolerance {
             index
                 .filter(|value| !matches!(value, 0 | 256))
                 .map(|value| {
-                    let [red, green, blue, _] = crate::scene::convert::tess_util::aci_to_rgba(
-                        &codec::types::Color::from_index(value),
+                    let [red, green, blue, _] = crate::display::tess_util::aci_to_rgba(
+                        &document::types::Color::from_index(value),
                     );
                     [red, green, blue]
                 })
         };
-        let color_value = |color: &codec::types::Color| {
-            let [red, green, blue, _] = crate::scene::convert::tess_util::aci_to_rgba(color);
+        let color_value = |color: &document::types::Color| {
+            let [red, green, blue, _] = crate::display::tess_util::aci_to_rgba(color);
             [red, green, blue]
         };
         let frame_color = if let Some(index) =
@@ -575,14 +573,14 @@ impl Grippable for Tolerance {
         if grip_id == 0 {
             match apply {
                 GripApply::Translate(d) => {
-                    self.insertion_point.x += d.x as f64;
-                    self.insertion_point.y += d.y as f64;
-                    self.insertion_point.z += d.z as f64;
+                    self.insertion_point.x += d.x;
+                    self.insertion_point.y += d.y;
+                    self.insertion_point.z += d.z;
                 }
                 GripApply::Absolute(p) => {
-                    self.insertion_point.x = p.x as f64;
-                    self.insertion_point.y = p.y as f64;
-                    self.insertion_point.z = p.z as f64;
+                    self.insertion_point.x = p.x;
+                    self.insertion_point.y = p.y;
+                    self.insertion_point.z = p.z;
                 }
             }
         }
@@ -659,6 +657,12 @@ impl Transformable for Tolerance {
                 &mut entity.insertion_point.y,
                 p1,
                 p2,
+            );
+            transform::reflect_xy_point(
+                &mut entity.direction.x,
+                &mut entity.direction.y,
+                glam::DVec3::ZERO,
+                p2 - p1,
             );
         });
     }
@@ -755,9 +759,9 @@ mod tests {
     /// non-zero default, so trusting that field drew the frame ~10x too small.
     #[test]
     fn the_frame_is_sized_from_the_dimension_style_not_the_entity_default() {
-        use codec::tables::DimStyle;
-        let mut doc = codec::Document::new();
-        let handle = codec::Handle::from(0x27_u64);
+        use document::tables::DimStyle;
+        let mut doc = document::Document::new();
+        let handle = document::Handle::from(0x27_u64);
         let mut style = DimStyle::new("ISO-25");
         style.handle = handle;
         style.dimtxt = 2.5;
@@ -788,11 +792,11 @@ mod tests {
     /// 0.42; reading the style alone drew the frame several times too large.
     #[test]
     fn an_entity_override_beats_its_dimension_style() {
-        use codec::tables::DimStyle;
-        use codec::xdata::XDataValue;
+        use document::tables::DimStyle;
+        use document::xdata::XDataValue;
 
-        let mut doc = codec::Document::new();
-        let handle = codec::Handle::from(0x27_u64);
+        let mut doc = document::Document::new();
+        let handle = document::Handle::from(0x27_u64);
         let mut style = DimStyle::new("ISO-25");
         style.handle = handle;
         style.dimtxt = 2.5;
@@ -815,7 +819,7 @@ mod tests {
         // The entity's own overrides, shaped exactly as the file carries them:
         // application "ACAD", naming itself "DSTYLE" in its first string value,
         // then (variable code, value) pairs. Variable 140 = text height.
-        let mut rec = codec::xdata::ExtendedDataRecord::new("ACAD");
+        let mut rec = document::xdata::ExtendedDataRecord::new("ACAD");
         rec.add_value(XDataValue::String("DSTYLE".into()));
         rec.add_value(XDataValue::ControlString("{".into()));
         rec.add_value(XDataValue::Integer16(140));
@@ -840,7 +844,7 @@ mod tests {
     /// Rows read downward and start at the left edge.
     #[test]
     fn rows_stack_downward_and_left_align() {
-        let doc = codec::Document::new();
+        let doc = document::Document::new();
         let mut tol = Tolerance::new();
         tol.text = BENCH.to_string();
         let (boxes, _) = tessellate_tolerance(&tol, &doc);
@@ -896,7 +900,7 @@ mod tests {
     /// together inside correctly-sized boxes.
     #[test]
     fn cells_are_drawn_with_the_spacing_they_were_measured_with() {
-        let doc = codec::Document::new();
+        let doc = document::Document::new();
         let mut tol = Tolerance::new();
         tol.text = "ABC".into();
 
@@ -925,10 +929,10 @@ mod tests {
     /// literally named "gdt.shx", lands on it too, with no code of their own.
     #[test]
     fn the_symbol_font_is_reached_by_name_like_any_other() {
-        use crate::scene::text::font_face::Face;
+        use crate::text::font_face::Face;
         for name in ["gdt", "GDT", "gdt.shx"] {
             assert!(
-                crate::scene::text::lff::is_builtin(name),
+                crate::text::lff::is_builtin(name),
                 "{name:?} must resolve to the bundled symbol font"
             );
             let face = Face::resolve(name);
@@ -952,7 +956,7 @@ mod tests {
     /// must not be the letter m the text fonts draw.
     #[test]
     fn a_letter_in_the_symbol_font_is_a_symbol() {
-        use crate::scene::text::font_face::Face;
+        use crate::text::font_face::Face;
         let gdt = Face::resolve(SYMBOL_FONT);
         let txt = Face::resolve(TEXT_FONT);
         let mut differ = 0;
@@ -979,7 +983,7 @@ mod tests {
     fn compartments_are_measured_by_their_ink_not_the_trailing_pen_gap() {
         // Cap height, so glyph units and world units line up.
         let h = 9.0_f32;
-        let document = codec::Document::new();
+        let document = document::Document::new();
         let text_style = crate::entities::text_support::resolve_text_style("Standard", &document);
         for src in ["{\\Fgdt;r}", "{\\Fgdt;n}tol{\\Fgdt;m}", "1{\\Fgdt;m}", "A"] {
             let cell = parse_cell(src);

@@ -1,4 +1,5 @@
 use iced::{widget::canvas, Color, Point, Size};
+pub(crate) use crate::scene::{display_color, normalize_color};
 
 #[derive(Default)]
 pub struct AuthoringFeedback {
@@ -22,7 +23,7 @@ pub struct AuthoringVisualOptions {
 impl AuthoringVisualOptions {
     pub(crate) fn new(
         prefs: &crate::app::settings::BlockEditorPreferences,
-        doc: &codec::Document,
+        doc: &document::Document,
         bg: [f32; 4],
     ) -> Self {
         let foreground = if bg[0] * 0.2126 + bg[1] * 0.7152 + bg[2] * 0.0722 < 0.5 {
@@ -34,7 +35,7 @@ impl AuthoringVisualOptions {
             .layers
             .get(&doc.header.current_layer_name)
             .and_then(|l| match l.color {
-                codec::types::Color::Index(7) => None,
+                document::types::Color::Index(7) => None,
                 c => c.rgb(),
             })
             .map(|(r, g, b)| Color::from_rgb8(r, g, b))
@@ -48,47 +49,6 @@ impl AuthoringVisualOptions {
             font: prefs.parameter_font.clone(),
             horizontal: prefs.text_horizontal,
         }
-    }
-}
-
-pub(crate) fn normalize_color(value: &str) -> Option<String> {
-    let value = value.trim().to_ascii_uppercase();
-    match value.as_str() {
-        "BYLAYER" | "BYBLOCK" => Some(value),
-        _ if value.starts_with("RGB:") => {
-            let channels = value[4..]
-                .split(',')
-                .map(|v| v.trim().parse::<u8>())
-                .collect::<Result<Vec<_>, _>>()
-                .ok()?;
-            (channels.len() == 3)
-                .then(|| format!("RGB:{},{},{}", channels[0], channels[1], channels[2]))
-        }
-        _ => value
-            .parse::<u8>()
-            .ok()
-            .filter(|v| *v > 0)
-            .map(|v| v.to_string()),
-    }
-}
-
-pub(crate) fn display_color(value: &str, by_layer: Color, foreground: Color) -> Color {
-    let Some(value) = normalize_color(value) else {
-        return foreground;
-    };
-    match value.as_str() {
-        "BYLAYER" => by_layer,
-        "BYBLOCK" | "7" => foreground,
-        _ if value.starts_with("RGB:") => {
-            let channels: Vec<u8> = value[4..]
-                .split(',')
-                .filter_map(|s| s.parse().ok())
-                .collect();
-            Color::from_rgb8(channels[0], channels[1], channels[2])
-        }
-        _ => codec::types::aci_table::aci_to_rgb(value.parse().unwrap_or(7))
-            .map(|(r, g, b)| Color::from_rgb8(r, g, b))
-            .unwrap_or(foreground),
     }
 }
 

@@ -1,41 +1,15 @@
 //! The native authoring anchor, separate from the BLOCK definition origin.
 use super::block_authoring::{self as authoring, *};
-use codec::objects::{
+use document::objects::{
     BlockBasePointParameter, BlockElement, BlockEvalValue, BlockOnePointParameter, BlockParameter,
     DynamicBlockData, ObjectType,
 };
-use codec::{
+use document::{
     types::{Transform, Vector3},
     Document, Handle,
 };
+pub(crate) use crate::entities::insert::block_base_point_parameter as parameter;
 
-pub(crate) fn parameter(
-    document: &Document,
-    definition: Handle,
-) -> Option<(Handle, &BlockBasePointParameter)> {
-    let ObjectType::Dictionary(dictionary) = document
-        .objects
-        .get(&authoring::definition_dictionary(document, definition)?)?
-    else {
-        return None;
-    };
-    let graph = dictionary.get("ACAD_ENHANCEDBLOCK")?;
-    let ObjectType::DynamicBlock(object) = document.objects.get(&graph)? else {
-        return None;
-    };
-    let DynamicBlockData::EvaluationGraph(data) = &object.data else {
-        return None;
-    };
-    data.nodes
-        .iter()
-        .find_map(|node| match document.objects.get(&node.expression) {
-            Some(ObjectType::DynamicBlock(object)) if object.owner == graph => match &object.data {
-                DynamicBlockData::BasePointParameter(p) => Some((object.handle, p)),
-                _ => None,
-            },
-            _ => None,
-        })
-}
 pub(crate) fn placement_error(document: &Document, definition: Handle) -> Option<&'static str> {
     authoring::graph(document, definition).err()
 }
@@ -131,7 +105,7 @@ fn move_attributes(document: &mut Document, name: &str, old: Vector3, new: Vecto
     let handles = document
         .entities()
         .filter_map(|entity| match entity {
-            codec::EntityType::Insert(i)
+            document::EntityType::Insert(i)
                 if i.block_name.eq_ignore_ascii_case(name) && !i.attributes.is_empty() =>
             {
                 Some(i.common.handle)
@@ -140,20 +114,28 @@ fn move_attributes(document: &mut Document, name: &str, old: Vector3, new: Vecto
         })
         .collect::<Vec<_>>();
     for handle in handles {
-        if let Some(codec::EntityType::Insert(insert)) = document.get_entity_mut(handle) {
-            let shift = insert.get_transform().apply_rotation(old - new);
-            let transform = Transform::from_translation(shift);
-            for attribute in &mut insert.attributes {
-                codec::Entity::apply_transform(attribute, &transform);
-            }
+        let moved =
+            if let Some(document::EntityType::Insert(insert)) = document.get_entity_mut(handle) {
+                let before = insert.attributes.clone();
+                let shift = insert.get_transform().apply_rotation(old - new);
+                let transform = Transform::from_translation(shift);
+                for attribute in &mut insert.attributes {
+                    document::Entity::apply_transform(attribute, &transform);
+                }
+                Some((before, transform))
+            } else {
+                None
+            };
+        if let Some((before, transform)) = moved {
+            crate::scene::annotative::transform_insert_attribute_contexts(
+                document,
+                &before,
+                &crate::entities::transform::EntityTransform::Affine(transform),
+            );
         }
     }
 }
-pub(crate) fn reframe(
-    document: &mut Document,
-    definition: Handle,
-    transform: &Transform,
-) -> usize {
+pub(crate) fn reframe(document: &mut Document, definition: Handle, transform: &Transform) -> usize {
     let Some((handle, _)) = parameter(document, definition) else {
         return 0;
     };

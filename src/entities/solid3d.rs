@@ -2,19 +2,22 @@
 //
 // Shared grips and properties for modeler entities.
 
-use crate::command::EntityTransform;
 use crate::entities::common::{
     center_grip, edit_prop as edit, format_area, format_length, parse_f64, ro_prop as ro,
 };
 use crate::entities::traits::{Grippable, PropertyEditable, Transformable};
-use crate::scene::model::object::{GripApply, GripDef, PropSection};
+use crate::entities::transform::EntityTransform;
+use crate::entities::object::{GripApply, GripDef, PropSection};
 use crate::t;
-use codec::entities::{Body, Region, Solid3D, Surface};
-use codec::xdata::{ExtendedDataRecord, XDataValue};
-use kernel::space::polygon;
+use document::entities::{Body, Region, Solid3D, Surface};
+use document::xdata::{ExtendedDataRecord, XDataValue};
+use ocs_geom::space::polygon;
+use document::SabReader;
+use document::SatDocument;
+use ocs_solid::model::Brep;
 
 /// Shared transform for the ACIS volume entities. Translate / rotate / scale
-/// delegate to opencadcodec (which composes the move into the solid's ACIS
+/// delegate to document (which composes the move into the solid's ACIS
 /// placement), and mirror delegates via a reflection transform. Without this
 /// the entity dispatcher treated solids as non-transformable, so a moved or
 /// pasted solid stayed at its original ACIS placement.
@@ -22,12 +25,12 @@ macro_rules! impl_acis_transformable {
     ($ty:ty) => {
         impl Transformable for $ty {
             fn apply_transform(&mut self, t: &EntityTransform) {
-                crate::scene::view::transform::apply_standard_entity_transform(
+                crate::entities::transform::apply_standard_entity_transform(
                     self,
                     t,
                     |e, p1, p2| {
-                        let m = crate::scene::view::transform::reflection_about_xy_line(p1, p2);
-                        codec::Entity::apply_transform(e, &m);
+                        let m = crate::entities::transform::reflection_about_xy_line(p1, p2);
+                        document::Entity::apply_transform(e, &m);
                     },
                 );
             }
@@ -41,12 +44,12 @@ impl_acis_transformable!(Surface);
 
 // ── shared helpers ────────────────────────────────────────────────────────────
 
-fn dvec3(v: &codec::types::Vector3) -> glam::DVec3 {
+fn dvec3(v: &document::types::Vector3) -> glam::DVec3 {
     glam::DVec3::new(v.x, v.y, v.z)
 }
 
-fn translate_acis_entity<T: codec::Entity>(entity: &mut T, d: glam::DVec3) {
-    codec::Entity::translate(entity, codec::types::Vector3::new(d.x, d.y, d.z));
+fn translate_acis_entity<T: document::Entity>(entity: &mut T, d: glam::DVec3) {
+    document::Entity::translate(entity, document::types::Vector3::new(d.x, d.y, d.z));
 }
 
 fn yes_no(value: bool) -> &'static str {
@@ -137,7 +140,7 @@ pub(crate) fn surface_isoline_counts(surface: &Surface) -> [usize; 2] {
     ]
 }
 
-fn handle_text(handle: Option<codec::Handle>) -> String {
+fn handle_text(handle: Option<document::Handle>) -> String {
     handle
         .filter(|handle| handle.is_valid())
         .map(|handle| format!("{:X}", handle.value()))
@@ -145,20 +148,20 @@ fn handle_text(handle: Option<codec::Handle>) -> String {
 }
 
 fn acis_sections(
-    acis: &codec::entities::AcisData,
-    wires: &[codec::entities::Wire],
-    silhouettes: &[codec::entities::Silhouette],
-    history: Option<codec::Handle>,
+    acis: &document::entities::AcisData,
+    wires: &[document::entities::Wire],
+    silhouettes: &[document::entities::Silhouette],
+    history: Option<document::Handle>,
 ) -> Vec<PropSection> {
     let mut wire_types = [0usize; 5];
     let mut transformed = 0usize;
     let mut points = 0usize;
     for wire in wires {
         let index = match wire.wire_type {
-            codec::entities::WireType::Silhouette => 1,
-            codec::entities::WireType::VisibleEdge => 2,
-            codec::entities::WireType::HiddenEdge => 3,
-            codec::entities::WireType::Isoline => 4,
+            document::entities::WireType::Silhouette => 1,
+            document::entities::WireType::VisibleEdge => 2,
+            document::entities::WireType::HiddenEdge => 3,
+            document::entities::WireType::Isoline => 4,
             _ => 0,
         };
         wire_types[index] += 1;
@@ -265,7 +268,7 @@ fn acis_sections(
     ]
 }
 
-fn position_section(prefix: &str, p: &codec::types::Vector3) -> PropSection {
+fn position_section(prefix: &str, p: &document::types::Vector3) -> PropSection {
     let fields = match prefix {
         "rgn" => ["rgn_px", "rgn_py", "rgn_pz"],
         "bdy" => ["bdy_px", "bdy_py", "bdy_pz"],
@@ -282,17 +285,73 @@ fn position_section(prefix: &str, p: &codec::types::Vector3) -> PropSection {
     }
 }
 
-/// Measure decoded planar curves in a unit frame, retaining legacy wire-only input.
-fn region_area_perimeter(region: &Region) -> (f64, f64) {
-    let exact = (|| {
-        let (plane, loops, true) = crate::scene::model::presspull_model::profile_geometry(
+/// MASSPROP for a region: area, perimeter and the centroid's X and Y.
+pub(crate) fn region_mass_props(region: &Region) -> crate::entities::traits::MassProps {
+    let (area, perimeter) = region_area_perimeter(region);
+    // The centroid of the decoded loops, sampled finely in the region's own
+    // plane (Green's theorem over each sampled chain); the loops close, so
+    // the chains' moments sum to the region's.
+    let centroid = (|| {
+        let (plane, loops, true) = crate::entities::profile::profile_geometry(
             &EntityType::Region(region.clone()),
         )?
         else {
             return None;
         };
-        let unit = kernel::space::Plane::orthonormal(plane.origin, plane.x_axis, plane.normal()?)?;
-        let transform = kernel::geom2d::Transform {
+        let unit = ocs_geom::space::Plane::orthonormal(plane.origin, plane.x_axis, plane.normal()?)?;
+        let transform = ocs_geom::geom2d::Transform {
+            origin: unit.project(plane.origin)?.into(),
+            x_axis: unit.project_vector(plane.x_axis)?.into(),
+            y_axis: unit.project_vector(plane.y_axis)?.into(),
+        };
+        let (mut twice_area, mut mx, mut my) = (0.0, 0.0, 0.0);
+        for curve in loops.iter().flatten() {
+            let points = curve.transformed(&transform)?.tessellate(64.0);
+            for pair in points.windows(2) {
+                let ([x0, y0], [x1, y1]) = (pair[0], pair[1]);
+                let cross = x0 * y1 - x1 * y0;
+                twice_area += cross;
+                mx += (x0 + x1) * cross;
+                my += (y0 + y1) * cross;
+            }
+        }
+        if twice_area.abs() < 1e-12 {
+            return None;
+        }
+        let uv = [mx / (3.0 * twice_area), my / (3.0 * twice_area)];
+        let point = unit.point_at(uv);
+        point.iter().all(|v| v.is_finite()).then_some(point)
+    })()
+    // ponytail: wire-only regions report their wires' mean point.
+    .or_else(|| {
+        let points: Vec<_> = region.wires.iter().flat_map(|wire| &wire.points).collect();
+        let n = points.len().max(1) as f64;
+        Some([
+            points.iter().map(|p| p.x).sum::<f64>() / n,
+            points.iter().map(|p| p.y).sum::<f64>() / n,
+            0.0,
+        ])
+    })
+    .unwrap_or_default();
+    crate::entities::traits::MassProps {
+        area,
+        perimeter,
+        cx: centroid[0],
+        cy: centroid[1],
+    }
+}
+
+/// Measure decoded planar curves in a unit frame, retaining legacy wire-only input.
+fn region_area_perimeter(region: &Region) -> (f64, f64) {
+    let exact = (|| {
+        let (plane, loops, true) = crate::entities::profile::profile_geometry(
+            &EntityType::Region(region.clone()),
+        )?
+        else {
+            return None;
+        };
+        let unit = ocs_geom::space::Plane::orthonormal(plane.origin, plane.x_axis, plane.normal()?)?;
+        let transform = ocs_geom::geom2d::Transform {
             origin: unit.project(plane.origin)?.into(),
             x_axis: unit.project_vector(plane.x_axis)?.into(),
             y_axis: unit.project_vector(plane.y_axis)?.into(),
@@ -368,13 +427,13 @@ impl PropertyEditable for Solid3D {
             return;
         };
         let delta = match field {
-            "s3d_px" => codec::types::Vector3::new(v - self.point_of_reference.x, 0.0, 0.0),
-            "s3d_py" => codec::types::Vector3::new(0.0, v - self.point_of_reference.y, 0.0),
-            "s3d_pz" => codec::types::Vector3::new(0.0, 0.0, v - self.point_of_reference.z),
+            "s3d_px" => document::types::Vector3::new(v - self.point_of_reference.x, 0.0, 0.0),
+            "s3d_py" => document::types::Vector3::new(0.0, v - self.point_of_reference.y, 0.0),
+            "s3d_pz" => document::types::Vector3::new(0.0, 0.0, v - self.point_of_reference.z),
             _ => return,
         };
-        if delta != codec::types::Vector3::ZERO {
-            codec::Entity::translate(self, delta);
+        if delta != document::types::Vector3::ZERO {
+            document::Entity::translate(self, delta);
         }
     }
 }
@@ -452,37 +511,37 @@ impl PropertyEditable for Body {
             return;
         };
         let delta = match field {
-            "bdy_px" => codec::types::Vector3::new(v - self.point_of_reference.x, 0.0, 0.0),
-            "bdy_py" => codec::types::Vector3::new(0.0, v - self.point_of_reference.y, 0.0),
-            "bdy_pz" => codec::types::Vector3::new(0.0, 0.0, v - self.point_of_reference.z),
+            "bdy_px" => document::types::Vector3::new(v - self.point_of_reference.x, 0.0, 0.0),
+            "bdy_py" => document::types::Vector3::new(0.0, v - self.point_of_reference.y, 0.0),
+            "bdy_pz" => document::types::Vector3::new(0.0, 0.0, v - self.point_of_reference.z),
             _ => return,
         };
-        if delta != codec::types::Vector3::ZERO {
-            codec::Entity::translate(self, delta);
+        if delta != document::types::Vector3::ZERO {
+            document::Entity::translate(self, delta);
         }
     }
 }
 
-fn embedded_name(entity: Option<&codec::entities::EmbeddedEntity>) -> &'static str {
+fn embedded_name(entity: Option<&document::entities::EmbeddedEntity>) -> &'static str {
     match entity {
-        Some(codec::entities::EmbeddedEntity::Point(_)) => "Point",
-        Some(codec::entities::EmbeddedEntity::Line(_)) => "Line",
-        Some(codec::entities::EmbeddedEntity::Arc(_)) => "Arc",
-        Some(codec::entities::EmbeddedEntity::Circle(_)) => "Circle",
-        Some(codec::entities::EmbeddedEntity::Ellipse(_)) => "Ellipse",
-        Some(codec::entities::EmbeddedEntity::Spline(_)) => "Spline",
-        Some(codec::entities::EmbeddedEntity::LwPolyline(_)) => "Polyline",
+        Some(document::entities::EmbeddedEntity::Point(_)) => "Point",
+        Some(document::entities::EmbeddedEntity::Line(_)) => "Line",
+        Some(document::entities::EmbeddedEntity::Arc(_)) => "Arc",
+        Some(document::entities::EmbeddedEntity::Circle(_)) => "Circle",
+        Some(document::entities::EmbeddedEntity::Ellipse(_)) => "Ellipse",
+        Some(document::entities::EmbeddedEntity::Spline(_)) => "Spline",
+        Some(document::entities::EmbeddedEntity::LwPolyline(_)) => "Polyline",
         // A 2D / 3D polyline profile the modeler keeps as a wire body.
-        Some(codec::entities::EmbeddedEntity::Body { .. }) => "Polyline",
-        Some(codec::entities::EmbeddedEntity::Region(_)) => "Region",
-        Some(codec::entities::EmbeddedEntity::Ray(_)) => "Ray",
-        Some(codec::entities::EmbeddedEntity::XLine(_)) => "XLine",
-        Some(codec::entities::EmbeddedEntity::Unknown { .. }) => "Unknown",
+        Some(document::entities::EmbeddedEntity::Body { .. }) => "Polyline",
+        Some(document::entities::EmbeddedEntity::Region(_)) => "Region",
+        Some(document::entities::EmbeddedEntity::Ray(_)) => "Ray",
+        Some(document::entities::EmbeddedEntity::XLine(_)) => "XLine",
+        Some(document::entities::EmbeddedEntity::Unknown { .. }) => "Unknown",
         None => "None",
     }
 }
 
-fn vector_text(vector: &codec::types::Vector3) -> String {
+fn vector_text(vector: &document::types::Vector3) -> String {
     format!("{:.6}, {:.6}, {:.6}", vector.x, vector.y, vector.z)
 }
 
@@ -499,7 +558,7 @@ fn matrix_text(matrix: &[f64; 16]) -> String {
         .join(" ")
 }
 
-fn sweep_options_text(options: &codec::entities::SurfaceSweepOptions) -> String {
+fn sweep_options_text(options: &document::entities::SurfaceSweepOptions) -> String {
     format!(
         "draft {:.6} ({:.6}→{:.6}); twist {:.6}; scale {:.6}; align {:.6}; solid {}; flags {}/{}; align-start {}; bank {}; base {}; sweep-xform {}; path-xform {}; ref {}",
         options.draft_angle,
@@ -521,7 +580,7 @@ fn sweep_options_text(options: &codec::entities::SurfaceSweepOptions) -> String 
 }
 
 fn surface_construction_section(surface: &Surface) -> PropSection {
-    use codec::entities::SurfaceData;
+    use document::entities::SurfaceData;
     let mut props = vec![
         ro(
             t!("Kind").as_ref(),
@@ -828,9 +887,9 @@ fn surface_construction_section(surface: &Surface) -> PropSection {
     }
 }
 
-fn translate_surface(surface: &mut Surface, delta: codec::types::Vector3) {
+fn translate_surface(surface: &mut Surface, delta: document::types::Vector3) {
     let before = surface.point_of_reference;
-    codec::Entity::translate(surface, delta);
+    document::Entity::translate(surface, delta);
     if surface.point_of_reference == before {
         surface.point_of_reference = before + delta;
     }
@@ -846,7 +905,10 @@ impl Grippable for Surface {
             return;
         }
         if let GripApply::Translate(delta) = apply {
-            translate_surface(self, codec::types::Vector3::new(delta.x, delta.y, delta.z));
+            translate_surface(
+                self,
+                document::types::Vector3::new(delta.x, delta.y, delta.z),
+            );
         }
     }
 }
@@ -897,17 +959,17 @@ impl PropertyEditable for Surface {
                 };
                 let delta = match field {
                     "srf_px" => {
-                        codec::types::Vector3::new(value - self.point_of_reference.x, 0.0, 0.0)
+                        document::types::Vector3::new(value - self.point_of_reference.x, 0.0, 0.0)
                     }
                     "srf_py" => {
-                        codec::types::Vector3::new(0.0, value - self.point_of_reference.y, 0.0)
+                        document::types::Vector3::new(0.0, value - self.point_of_reference.y, 0.0)
                     }
                     "srf_pz" => {
-                        codec::types::Vector3::new(0.0, 0.0, value - self.point_of_reference.z)
+                        document::types::Vector3::new(0.0, 0.0, value - self.point_of_reference.z)
                     }
                     _ => return,
                 };
-                if delta != codec::types::Vector3::ZERO {
+                if delta != document::types::Vector3::ZERO {
                     translate_surface(self, delta);
                 }
             }
@@ -919,15 +981,13 @@ impl PropertyEditable for Surface {
 //
 // These entity types share ACIS data and a point of reference.
 
-use crate::scene::convert::solid3d_tess;
-use crate::scene::model::mesh_model::MeshLodSet;
-use codec::{types::Vector3, EntityType};
+use document::{types::Vector3, EntityType};
 
 const DISPLAY_DEFLECTION_COEFFICIENT: f64 = 2.5e-4;
 
 /// Shared world-space chord tolerance for solid display.
 pub fn display_deflection(
-    header: &codec::document::HeaderVariables,
+    header: &document::document::HeaderVariables,
     facet_res: f64,
 ) -> Option<f64> {
     let low = header.model_space_extents_min;
@@ -959,44 +1019,42 @@ pub fn point_of_reference(e: &EntityType) -> Option<&Vector3> {
     }
 }
 
-/// Build material-aware shaded geometry for every standard 3-D solid/surface
-/// and mesh family, returning `None` when decoded geometry is unusable.
-pub fn tessellate_volume(
-    e: &EntityType,
-    color: [f32; 4],
-    facet_res: f64,
-    chordal_deflection: Option<f64>,
-    isolines: usize,
-) -> Option<MeshLodSet> {
-    match e {
-        EntityType::Solid3D(s) => {
-            solid3d_tess::tessellate_solid3d(s, color, facet_res, chordal_deflection, isolines)
-        }
-        EntityType::Region(r) => {
-            solid3d_tess::tessellate_region(r, color, facet_res, chordal_deflection, isolines)
-        }
-        EntityType::Body(b) => {
-            solid3d_tess::tessellate_body(b, color, facet_res, chordal_deflection, isolines)
-        }
-        EntityType::Surface(s) => solid3d_tess::tessellate_surface(
-            s,
-            color,
-            facet_res,
-            chordal_deflection,
-            surface_isoline_counts(s),
-            surface_property_state(s).isolines,
-        ),
-        EntityType::Mesh(_) | EntityType::PolygonMesh(_) | EntityType::PolyfaceMesh(_) => {
-            crate::entities::mesh::tessellate_shaded_mesh(e, color)
-        }
-        _ => None,
+pub(crate) fn parse_acis(
+    sat_fn: impl FnOnce() -> Option<SatDocument>,
+    is_binary: bool,
+    sab_data: &[u8],
+) -> Option<SatDocument> {
+    sat_fn().or_else(|| {
+        (is_binary && !sab_data.is_empty())
+            .then(|| SabReader::read(sab_data).ok())
+            .flatten()
+    })
+}
+
+/// A REGION's ACIS data as a Solidcore record.
+pub fn region_record(region: &Region) -> Option<Brep> {
+    acis_record(&region.acis_data)
+}
+
+/// An object's ACIS data as a document, from its text or its binary form.
+pub(crate) fn acis_document(acis: &document::entities::AcisData) -> Option<SatDocument> {
+    parse_acis(|| acis.parse(), acis.is_binary, &acis.sab_data)
+}
+
+/// ACIS data holding one body, read whole, as a Solidcore record (placed by its transform).
+pub(crate) fn acis_record(acis: &document::entities::AcisData) -> Option<Brep> {
+    let sat = acis_document(acis)?;
+    let (mut bodies, loss) = ocs_solid::lift(&sat);
+    if !loss.is_empty() || bodies.len() != 1 {
+        return None;
     }
+    bodies.pop().map(|body| body.brep)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel::geom2d::{Curve, Line};
+    use ocs_geom::geom2d::{Curve, Line};
 
     fn ring(points: &[[f64; 2]]) -> Vec<Curve> {
         points
@@ -1017,7 +1075,7 @@ mod tests {
         let EntityType::Region(mut region) =
             crate::scene::model::presspull_model::region_from_loops(
                 &loops,
-                crate::command::WorkingPlane::default(),
+                crate::entities::transform::WorkingPlane::default(),
             )
             .unwrap()
         else {
@@ -1040,7 +1098,7 @@ mod tests {
     /// editor's writable range, 0..=200.
     #[test]
     fn surface_isolate_counts_stay_within_the_plugin_editor_range() {
-        use codec::entities::{Surface, SurfaceKind};
+        use document::entities::{Surface, SurfaceKind};
 
         let mut surface = Surface::new(SurfaceKind::Extruded);
         surface.u_isolines = i16::MAX;

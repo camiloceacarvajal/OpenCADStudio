@@ -1,10 +1,11 @@
 //! OpenCADStudio-style grip editing.
 
-use codec::Handle;
+use document::Handle;
 use glam::{DVec3, Mat4, Vec2};
 use iced::{Point, Rectangle};
 
 use crate::scene::model::object::{GripDef, GripShape};
+pub use crate::entities::extended::gizmo_axis;
 
 /// Pixel radius for grip hit-detection.
 pub const GRIP_THRESHOLD_PX: f32 = 8.0;
@@ -31,10 +32,6 @@ fn marker_screen_position(mut point: Point, shape: GripShape) -> Point {
 
 /// Screen length of a move-gizmo arrow.
 pub const GIZMO_AXIS_PX: f32 = 72.0;
-
-pub fn gizmo_axis(k: u8) -> DVec3 {
-    [DVec3::X, DVec3::Y, DVec3::Z][k as usize % 3]
-}
 
 pub fn gizmo_plane_axes(k: u8) -> (u8, u8) {
     [(0, 1), (1, 2), (2, 0)][k as usize % 3]
@@ -305,7 +302,7 @@ pub fn grips_to_screen_paper(
 pub const CUSTOM_GRIP_ID_START: usize = usize::MAX / 2;
 
 pub(crate) fn is_custom_block_marker(grip: &GripDef) -> bool {
-    grip.id >= CUSTOM_GRIP_ID_START && grip.shape == GripShape::Triangle
+    grip.id >= CUSTOM_GRIP_ID_START && matches!(grip.shape, GripShape::Triangle | GripShape::Arrow)
 }
 
 fn nearer_grip(

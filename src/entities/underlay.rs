@@ -8,24 +8,22 @@
 //         width, height) are filled in by the Properties panel.
 
 use crate::t;
-use codec::entities::{Underlay, UnderlayDisplayFlags};
+use document::entities::{Underlay, UnderlayDisplayFlags};
 use glam::DVec3;
 
-use crate::command::EntityTransform;
 use crate::entities::common::{center_grip, ro_prop as ro, square_grip};
-use crate::entities::traits::{Grippable, PropertyEditable, RenderConvertible, Transformable};
-use crate::scene::convert::acad_to_render::{RenderEntity, RenderObject};
-use crate::scene::model::object::{GripApply, GripDef, PropSection, PropValue, Property};
-use crate::scene::model::wire_model::SnapHint;
+use crate::entities::traits::{Grippable, PropertyEditable, Transformable};
+use crate::entities::transform::EntityTransform;
+use crate::entities::object::{GripApply, GripDef, PropSection, PropValue, Property};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-fn v3(v: &codec::types::Vector3) -> [f64; 3] {
+pub(crate) fn v3(v: &document::types::Vector3) -> [f64; 3] {
     [v.x, v.y, v.z]
 }
 
 /// Small cross marker at the insertion point (used when the page is unknown).
-fn cross_wire(origin: [f64; 3], size: f64) -> Vec<[f64; 3]> {
+pub(crate) fn cross_wire(origin: [f64; 3], size: f64) -> Vec<[f64; 3]> {
     let [ox, oy, oz] = origin;
     vec![
         [ox - size, oy, oz],
@@ -39,19 +37,19 @@ fn cross_wire(origin: [f64; 3], size: f64) -> Vec<[f64; 3]> {
 /// The underlay's definition, when the handle resolves to one.
 pub(crate) fn definition<'a>(
     u: &Underlay,
-    document: &'a codec::Document,
-) -> Option<&'a codec::entities::UnderlayDefinition> {
+    document: &'a document::Document,
+) -> Option<&'a document::entities::UnderlayDefinition> {
     match document.objects.get(&u.definition_handle) {
-        Some(codec::objects::ObjectType::UnderlayDefinition(d)) => Some(d),
+        Some(document::objects::ObjectType::UnderlayDefinition(d)) => Some(d),
         _ => None,
     }
 }
 
 /// Page number of a PDF definition ("1" when unset), or the sheet (DWF) or
 /// model (DGN) name (empty: the file's first).
-pub(crate) fn page_of(def: &codec::entities::UnderlayDefinition) -> &str {
+pub(crate) fn page_of(def: &document::entities::UnderlayDefinition) -> &str {
     if def.page_name.trim().is_empty()
-        && matches!(def.underlay_type, codec::entities::UnderlayType::Pdf)
+        && matches!(def.underlay_type, document::entities::UnderlayType::Pdf)
     {
         "1"
     } else {
@@ -62,25 +60,25 @@ pub(crate) fn page_of(def: &codec::entities::UnderlayDefinition) -> &str {
 /// The referenced page (PDF, page inches from its lower-left corner) or
 /// sheet / model (DWF, DGN, in its own units about its origin) as min x,
 /// min y, max x, max y in underlay units, when it can be read.
-pub(crate) fn definition_rect(def: &codec::entities::UnderlayDefinition) -> Option<[f64; 4]> {
+pub(crate) fn definition_rect(def: &document::entities::UnderlayDefinition) -> Option<[f64; 4]> {
     match def.underlay_type {
-        codec::entities::UnderlayType::Pdf => {
-            crate::scene::model::pdf_raster::page_size_inches(&def.file_path, page_of(def))
+        document::entities::UnderlayType::Pdf => {
+            crate::media::pdf_source::page_size_inches(&def.file_path, page_of(def))
                 .map(|(w, h)| [0.0, 0.0, w, h])
         }
-        kind => crate::scene::model::underlay_vector::sheet(kind, &def.file_path, page_of(def))
+        kind => crate::media::vector::sheet(kind, &def.file_path, page_of(def))
             .map(|sheet| sheet.rect),
     }
 }
 
 /// The underlay's page rectangle (see [`definition_rect`]).
-pub(crate) fn page_rect(u: &Underlay, document: &codec::Document) -> Option<[f64; 4]> {
+pub(crate) fn page_rect(u: &Underlay, document: &document::Document) -> Option<[f64; 4]> {
     definition_rect(definition(u, document)?)
 }
 
 /// The name a definition shows: its own name, or "<file> - <page>" as the
 /// reference names a PDF definition.
-pub(crate) fn definition_display_name(def: &codec::entities::UnderlayDefinition) -> String {
+pub(crate) fn definition_display_name(def: &document::entities::UnderlayDefinition) -> String {
     if !def.name.trim().is_empty() {
         return def.name.clone();
     }
@@ -126,7 +124,7 @@ pub(crate) fn is_clipped(u: &Underlay) -> bool {
 }
 
 /// Page frame in world space (CCW from the insertion).
-fn page_quad(u: &Underlay, document: &codec::Document) -> Option<[[f64; 3]; 4]> {
+pub(crate) fn page_quad(u: &Underlay, document: &document::Document) -> Option<[[f64; 3]; 4]> {
     let [x0, y0, x1, y1] = page_rect(u, document)?;
     Some([
         local_to_world(u, [x0, y0]),
@@ -138,7 +136,7 @@ fn page_quad(u: &Underlay, document: &codec::Document) -> Option<[[f64; 3]; 4]> 
 
 /// Local-space extent of what is shown: the clip polygon's box when clipped
 /// to its inside, else the page.
-fn shown_local_extent(u: &Underlay, document: &codec::Document) -> Option<(f64, f64)> {
+pub(crate) fn shown_local_extent(u: &Underlay, document: &document::Document) -> Option<(f64, f64)> {
     if is_clipped(u) && !u.clip_inverted {
         let clip = clip_polygon_local(u);
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
@@ -153,7 +151,7 @@ fn shown_local_extent(u: &Underlay, document: &codec::Document) -> Option<(f64, 
 
 /// Width and height the Properties panel shows: the shown extent times the
 /// scale (the clip's size once clipped, as the reference reports it).
-pub(crate) fn shown_size(u: &Underlay, document: &codec::Document) -> Option<(f64, f64)> {
+pub(crate) fn shown_size(u: &Underlay, document: &document::Document) -> Option<(f64, f64)> {
     shown_local_extent(u, document).map(|(w, h)| (w * u.x_scale.abs(), h * u.y_scale.abs()))
 }
 
@@ -161,7 +159,7 @@ pub(crate) fn shown_size(u: &Underlay, document: &codec::Document) -> Option<(f6
 /// inside, else the page frame. `None` when the page is unknown.
 pub(crate) fn world_bounds(
     u: &Underlay,
-    document: &codec::Document,
+    document: &document::Document,
 ) -> Option<([f64; 3], [f64; 3])> {
     let outline: Vec<[f64; 3]> = if is_clipped(u) && !u.clip_inverted {
         clip_polygon_local(u)
@@ -194,7 +192,7 @@ pub(crate) fn plain_number(value: f64) -> String {
     }
 }
 
-fn number_row(label: &str, field: &'static str, value: f64) -> Property {
+pub(crate) fn number_row(label: &str, field: &'static str, value: f64) -> Property {
     Property {
         label: label.into(),
         field,
@@ -202,7 +200,7 @@ fn number_row(label: &str, field: &'static str, value: f64) -> Property {
     }
 }
 
-fn yes_no(label: &str, field: &'static str, flag: bool) -> Property {
+pub(crate) fn yes_no(label: &str, field: &'static str, flag: bool) -> Property {
     Property {
         label: label.into(),
         field,
@@ -214,7 +212,7 @@ fn yes_no(label: &str, field: &'static str, flag: bool) -> Property {
 }
 
 /// A Yes/No list value (localized label, the English word, or a toggle).
-fn parse_flag(value: &str, current: bool) -> bool {
+pub(crate) fn parse_flag(value: &str, current: bool) -> bool {
     let v = value.trim();
     if v == "toggle" {
         return !current;
@@ -244,7 +242,7 @@ pub(crate) fn validate_property(field: &str, value: &str) -> Result<(), &'static
 /// size itself is the page (or clip) size times the scale.
 pub(crate) fn size_to_scale(
     u: &Underlay,
-    document: &codec::Document,
+    document: &document::Document,
     field: &str,
     value: &str,
 ) -> Option<String> {
@@ -259,79 +257,6 @@ pub(crate) fn size_to_scale(
 }
 
 // ── RenderConvertible ──────────────────────────────────────────────────────────
-
-impl RenderConvertible for Underlay {
-    fn to_render(&self, document: &codec::Document) -> Option<RenderEntity> {
-        let origin = v3(&self.insertion_point);
-        let insertion_snap = (
-            DVec3::new(
-                self.insertion_point.x,
-                self.insertion_point.y,
-                self.insertion_point.z,
-            ),
-            SnapHint::Insertion,
-        );
-        let quad = page_quad(self, document);
-        let clip: Vec<[f64; 3]> = if is_clipped(self) {
-            clip_polygon_local(self)
-                .into_iter()
-                .map(|p| local_to_world(self, p))
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        // The outline is the clip boundary when clipped (plus the page frame
-        // for an outside clip), else the page frame.
-        let mut pts: Vec<[f64; 3]> = Vec::new();
-        let ring = |poly: &[[f64; 3]], pts: &mut Vec<[f64; 3]>| {
-            if !pts.is_empty() {
-                pts.push([f64::NAN; 3]);
-            }
-            pts.extend_from_slice(poly);
-            pts.push(poly[0]);
-        };
-        if !clip.is_empty() {
-            ring(&clip, &mut pts);
-            if self.clip_inverted {
-                if let Some(q) = quad {
-                    ring(&q, &mut pts);
-                }
-            }
-        } else if let Some(q) = quad {
-            ring(&q, &mut pts);
-        }
-        if pts.is_empty() {
-            return Some(RenderEntity {
-                pick_tris: Vec::new(),
-                object: RenderObject::Lines(cross_wire(origin, 1.0)),
-                snap_pts: vec![insertion_snap],
-                tangent_geoms: vec![],
-                key_vertices: vec![origin],
-                fill_tris: vec![],
-            });
-        }
-
-        // Picked on its frame only; the page itself selects nothing.
-        let key_ring: Vec<[f64; 3]> = if !clip.is_empty() && !self.clip_inverted {
-            clip.clone()
-        } else {
-            quad.map(|q| q.to_vec()).unwrap_or_default()
-        };
-        let mut snap_pts = vec![insertion_snap];
-        snap_pts.extend(crate::scene::model::pdf_vector::underlay_snap_points(
-            self, document,
-        ));
-        Some(RenderEntity {
-            pick_tris: vec![],
-            object: RenderObject::Lines(pts),
-            snap_pts,
-            tangent_geoms: vec![],
-            key_vertices: key_ring,
-            fill_tris: vec![],
-        })
-    }
-}
 
 // ── Grippable ─────────────────────────────────────────────────────────────────
 
@@ -359,14 +284,14 @@ impl Grippable for Underlay {
             // Insertion point grip.
             match apply {
                 GripApply::Translate(d) => {
-                    self.insertion_point.x += d.x as f64;
-                    self.insertion_point.y += d.y as f64;
-                    self.insertion_point.z += d.z as f64;
+                    self.insertion_point.x += d.x;
+                    self.insertion_point.y += d.y;
+                    self.insertion_point.z += d.z;
                 }
                 GripApply::Absolute(p) => {
-                    self.insertion_point.x = p.x as f64;
-                    self.insertion_point.y = p.y as f64;
-                    self.insertion_point.z = p.z as f64;
+                    self.insertion_point.x = p.x;
+                    self.insertion_point.y = p.y;
+                    self.insertion_point.z = p.z;
                 }
             }
         } else {
@@ -382,16 +307,16 @@ impl Grippable for Underlay {
             let new_world = match apply {
                 GripApply::Absolute(p) => {
                     // world → local: translate, un-rotate, un-scale
-                    let wx = p.x as f64 - self.insertion_point.x;
-                    let wy = p.y as f64 - self.insertion_point.y;
+                    let wx = p.x - self.insertion_point.x;
+                    let wy = p.y - self.insertion_point.y;
                     let lx = (wx * cos_r + wy * sin_r) / self.x_scale.max(1e-10);
                     let ly = (-wx * sin_r + wy * cos_r) / self.y_scale.max(1e-10);
                     (lx, ly)
                 }
                 GripApply::Translate(d) => {
                     let v = &self.clip_boundary_vertices[idx];
-                    let wx = d.x as f64 / self.x_scale.max(1e-10);
-                    let wy = d.y as f64 / self.y_scale.max(1e-10);
+                    let wx = d.x / self.x_scale.max(1e-10);
+                    let wy = d.y / self.y_scale.max(1e-10);
                     let lx = wx * cos_r + wy * sin_r;
                     let ly = -wx * sin_r + wy * cos_r;
                     (v.x + lx, v.y + ly)
@@ -458,7 +383,7 @@ impl PropertyEditable for Underlay {
                     ro(
                         t!("Layer display overrides").as_ref(),
                         "ul_layers",
-                        if crate::scene::model::pdf_layers::hidden_layers(self).is_empty() {
+                        if crate::entities::underlay::hidden_layers(self).is_empty() {
                             t!("None").into_owned()
                         } else {
                             t!("Applied").into_owned()
@@ -521,12 +446,12 @@ impl PropertyEditable for Underlay {
 
 impl Transformable for Underlay {
     fn apply_transform(&mut self, t: &EntityTransform) {
-        use crate::scene::view::transform::reflect_xy_point;
+        use crate::entities::transform::reflect_xy_point;
         match t {
             EntityTransform::Translate(d) => {
-                self.insertion_point.x += d.x as f64;
-                self.insertion_point.y += d.y as f64;
-                self.insertion_point.z += d.z as f64;
+                self.insertion_point.x += d.x;
+                self.insertion_point.y += d.y;
+                self.insertion_point.z += d.z;
             }
             EntityTransform::Mirror {
                 p1,
@@ -537,9 +462,9 @@ impl Transformable for Underlay {
                     .normalize_or(DVec3::Z)
                     .abs_diff_eq(DVec3::Z, 1e-10)
                 {
-                    codec::Entity::apply_transform(
+                    document::Entity::apply_transform(
                         self,
-                        &crate::scene::view::transform::reflection_about_working_line(
+                        &crate::entities::transform::reflection_about_working_line(
                             *p1,
                             *p2,
                             *working_normal,
@@ -554,16 +479,16 @@ impl Transformable for Underlay {
                     *p2,
                 );
                 // Reflect rotation angle.
-                let dx = (p2.x - p1.x) as f64;
-                let dy = (p2.y - p1.y) as f64;
+                let dx = p2.x - p1.x;
+                let dy = p2.y - p1.y;
                 let axis_angle = dy.atan2(dx);
                 self.rotation = 2.0 * axis_angle - self.rotation;
             }
             EntityTransform::Scale { center, factor } => {
-                let bx = center.x as f64;
-                let by = center.y as f64;
-                let bz = center.z as f64;
-                let f = *factor as f64;
+                let bx = center.x;
+                let by = center.y;
+                let bz = center.z;
+                let f = *factor;
                 self.insertion_point.x = bx + (self.insertion_point.x - bx) * f;
                 self.insertion_point.y = by + (self.insertion_point.y - by) * f;
                 self.insertion_point.z = bz + (self.insertion_point.z - bz) * f;
@@ -577,14 +502,14 @@ impl Transformable for Underlay {
                 angle_rad,
             } => {
                 if !axis.normalize_or(DVec3::Z).abs_diff_eq(DVec3::Z, 1e-10) {
-                    crate::scene::view::transform::apply_standard_transform(
+                    crate::entities::transform::apply_standard_transform(
                         self, *center, *axis, *angle_rad,
                     );
                     return;
                 }
-                let bx = center.x as f64;
-                let by = center.y as f64;
-                let a = *angle_rad as f64;
+                let bx = center.x;
+                let by = center.y;
+                let a = *angle_rad;
                 let cos_a = a.cos();
                 let sin_a = a.sin();
                 let dx = self.insertion_point.x - bx;
@@ -594,8 +519,32 @@ impl Transformable for Underlay {
                 self.rotation += a;
             }
             EntityTransform::Affine(transform) => {
-                codec::Entity::apply_transform(self, transform);
+                document::Entity::apply_transform(self, transform);
             }
         }
     }
+}
+
+/// Layer names an underlay has switched off: the strings of its
+/// `AdeskUnderlayLayerOverrideData` extended data, as the reference stores
+/// them.
+pub const LAYER_OVERRIDE_APP: &str = "AdeskUnderlayLayerOverrideData";
+
+/// The first string of a DGN underlay's layer overrides, before the names.
+pub const DGN_OVERRIDE_PLACEHOLDER: &str = "???DGN_Placeholder???";
+
+pub fn hidden_layers(u: &document::entities::Underlay) -> Vec<String> {
+    u.common
+        .extended_data
+        .records()
+        .iter()
+        .filter(|r| r.application_name.eq_ignore_ascii_case(LAYER_OVERRIDE_APP))
+        .flat_map(|r| r.values.iter())
+        .filter_map(|v| match v {
+            document::xdata::XDataValue::String(s) if s != DGN_OVERRIDE_PLACEHOLDER => {
+                Some(s.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }

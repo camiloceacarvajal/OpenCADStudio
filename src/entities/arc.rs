@@ -1,15 +1,15 @@
 use crate::t;
-use codec::entities::Arc;
+use document::entities::Arc;
 
-use crate::command::EntityTransform;
 use crate::entities::common::{
     center_grip, edit_angle_prop as edit_angle, edit_prop as edit, format_angle, format_area,
     format_decimal, format_length, parse_f64, ro_prop as ro, square_grip,
 };
 use crate::entities::traits::RenderConvertible;
-use crate::scene::convert::acad_to_render::{extrusion_wall_tris, RenderEntity, RenderObject};
-use crate::scene::model::object::{GripApply, GripDef, PropSection};
-use crate::scene::model::wire_model::TangentGeom;
+use crate::entities::transform::EntityTransform;
+use crate::display::render_entity::{extrusion_wall_tris, RenderEntity, RenderObject};
+use crate::entities::object::{GripApply, GripDef, PropSection};
+use crate::display::wire_model::TangentGeom;
 
 const TAU: f64 = std::f64::consts::TAU;
 
@@ -22,8 +22,8 @@ fn to_render(arc: &Arc) -> RenderEntity {
     let ea = arc.end_angle;
     let normal = (arc.normal.x, arc.normal.y, arc.normal.z);
 
-    let (ax, ay) = crate::scene::view::transform::ocs_axes(normal);
-    let (cwx, cwy, cwz) = crate::scene::view::transform::ocs_point_to_wcs((cx, cy, cz), normal);
+    let (ax, ay) = crate::entities::transform::ocs_axes(normal);
+    let (cwx, cwy, cwz) = crate::entities::transform::ocs_point_to_wcs((cx, cy, cz), normal);
     let arc_pt = |a: f64| {
         let (c, s) = (a.cos(), a.sin());
         [
@@ -132,7 +132,7 @@ pub(crate) fn refit_grips(arc: &mut Arc, original: &Arc, edits: &[(usize, glam::
     let Some(c) = plane.project(points[2].to_array()) else {
         return false;
     };
-    let Some(fit) = kernel::geom2d::arc_through_points(a, b, c) else {
+    let Some(fit) = ocs_geom::geom2d::arc_through_points(a, b, c) else {
         return false;
     };
 
@@ -146,7 +146,7 @@ pub(crate) fn refit_grips(arc: &mut Arc, original: &Arc, edits: &[(usize, glam::
 }
 
 fn grips(arc: &Arc) -> Vec<GripDef> {
-    let (x, y, z) = crate::scene::view::transform::ocs_point_to_wcs(
+    let (x, y, z) = crate::entities::transform::ocs_point_to_wcs(
         (arc.center.x, arc.center.y, arc.center.z),
         (arc.normal.x, arc.normal.y, arc.normal.z),
     );
@@ -174,8 +174,8 @@ fn properties(arc: &Arc) -> Vec<PropSection> {
         .abs();
 
     let normal = (arc.normal.x, arc.normal.y, arc.normal.z);
-    let (ax, ay) = crate::scene::view::transform::ocs_axes(normal);
-    let (cwx, cwy, cwz) = crate::scene::view::transform::ocs_point_to_wcs(
+    let (ax, ay) = crate::entities::transform::ocs_axes(normal);
+    let (cwx, cwy, cwz) = crate::entities::transform::ocs_point_to_wcs(
         (arc.center.x, arc.center.y, arc.center.z),
         normal,
     );
@@ -210,11 +210,27 @@ fn properties(arc: &Arc) -> Vec<PropSection> {
                 "total_angle",
                 format_angle(total_angle.to_radians()),
             ),
-            ro(t!("Arc length").as_ref(), "arc_length", format_length(arc_length)),
+            ro(
+                t!("Arc length").as_ref(),
+                "arc_length",
+                format_length(arc_length),
+            ),
             ro(t!("Area").as_ref(), "area", format_area(area)),
-            ro(t!("Normal X").as_ref(), "normal_x", format_decimal(arc.normal.x)),
-            ro(t!("Normal Y").as_ref(), "normal_y", format_decimal(arc.normal.y)),
-            ro(t!("Normal Z").as_ref(), "normal_z", format_decimal(arc.normal.z)),
+            ro(
+                t!("Normal X").as_ref(),
+                "normal_x",
+                format_decimal(arc.normal.x),
+            ),
+            ro(
+                t!("Normal Y").as_ref(),
+                "normal_y",
+                format_decimal(arc.normal.y),
+            ),
+            ro(
+                t!("Normal Z").as_ref(),
+                "normal_z",
+                format_decimal(arc.normal.z),
+            ),
         ],
     }]
 }
@@ -226,7 +242,7 @@ fn apply_geom_prop(arc: &mut Arc, field: &str, value: &str) {
     match field {
         "center_x" | "center_y" | "center_z" => {
             let normal = (arc.normal.x, arc.normal.y, arc.normal.z);
-            let (mut x, mut y, mut z) = crate::scene::view::transform::ocs_point_to_wcs(
+            let (mut x, mut y, mut z) = crate::entities::transform::ocs_point_to_wcs(
                 (arc.center.x, arc.center.y, arc.center.z),
                 normal,
             );
@@ -236,7 +252,7 @@ fn apply_geom_prop(arc: &mut Arc, field: &str, value: &str) {
                 "center_z" => z = v,
                 _ => {}
             }
-            let (ox, oy, oz) = crate::scene::view::transform::wcs_point_to_ocs((x, y, z), normal);
+            let (ox, oy, oz) = crate::entities::transform::wcs_point_to_ocs((x, y, z), normal);
             arc.center.x = ox;
             arc.center.y = oy;
             arc.center.z = oz;
@@ -251,7 +267,7 @@ fn apply_geom_prop(arc: &mut Arc, field: &str, value: &str) {
 fn apply_grip(arc: &mut Arc, grip_id: usize, apply: GripApply) {
     match (grip_id, apply) {
         (0, GripApply::Translate(d)) => {
-            let (x, y, z) = crate::scene::view::transform::wcs_point_to_ocs(
+            let (x, y, z) = crate::entities::transform::wcs_point_to_ocs(
                 (d.x, d.y, d.z),
                 (arc.normal.x, arc.normal.y, arc.normal.z),
             );
@@ -260,7 +276,7 @@ fn apply_grip(arc: &mut Arc, grip_id: usize, apply: GripApply) {
             arc.center.z += z;
         }
         (0, GripApply::Absolute(p)) => {
-            let (x, y, z) = crate::scene::view::transform::wcs_point_to_ocs(
+            let (x, y, z) = crate::entities::transform::wcs_point_to_ocs(
                 (p[0], p[1], p[2]),
                 (arc.normal.x, arc.normal.y, arc.normal.z),
             );
@@ -277,15 +293,16 @@ fn apply_grip(arc: &mut Arc, grip_id: usize, apply: GripApply) {
 }
 
 fn apply_transform(arc: &mut Arc, t: &EntityTransform) {
-    crate::scene::view::transform::apply_standard_entity_transform(arc, t, |entity, p1, p2| {
-        crate::scene::view::transform::reflect_xy_point(
+    let normal = arc.normal;
+    crate::entities::transform::apply_ocs_entity_transform(arc, t, normal, |entity, p1, p2| {
+        crate::entities::transform::reflect_xy_point(
             &mut entity.center.x,
             &mut entity.center.y,
             p1,
             p2,
         );
-        let dx = (p2.x - p1.x) as f64;
-        let dy = (p2.y - p1.y) as f64;
+        let dx = p2.x - p1.x;
+        let dy = p2.y - p1.y;
         let line_angle = dy.atan2(dx);
         let tmp = entity.start_angle;
         entity.start_angle = 2.0 * line_angle - entity.end_angle;
@@ -294,7 +311,7 @@ fn apply_transform(arc: &mut Arc, t: &EntityTransform) {
 }
 
 impl RenderConvertible for Arc {
-    fn to_render(&self, _document: &codec::Document) -> Option<RenderEntity> {
+    fn to_render(&self, _document: &document::Document) -> Option<RenderEntity> {
         Some(to_render(self))
     }
 }
@@ -306,8 +323,8 @@ impl crate::entities::traits::Grippable for Arc {
     fn apply_grip(&mut self, grip_id: usize, apply: GripApply) {
         apply_grip(self, grip_id, apply);
     }
-    fn grip_menu(&self, grip_id: usize) -> Vec<crate::scene::model::object::GripMenuItem> {
-        use crate::scene::model::object::{GripMenuAction, GripMenuItem};
+    fn grip_menu(&self, grip_id: usize) -> Vec<crate::entities::object::GripMenuItem> {
+        use crate::entities::object::{GripMenuAction, GripMenuItem};
         match grip_id {
             0 => vec![GripMenuItem {
                 label: "Stretch",
@@ -342,7 +359,7 @@ impl crate::entities::traits::Grippable for Arc {
     fn apply_grip_menu(
         &mut self,
         _grip_id: usize,
-        _action: crate::scene::model::object::GripMenuAction,
+        _action: crate::entities::object::GripMenuAction,
     ) {
         // Radius / Arc Length / Lengthen all need a follow-up prompt;
         // the actual edit happens in `apply_grip_menu_value`.
@@ -351,9 +368,9 @@ impl crate::entities::traits::Grippable for Arc {
     fn grip_menu_value_prompt(
         &self,
         _grip_id: usize,
-        action: crate::scene::model::object::GripMenuAction,
+        action: crate::entities::object::GripMenuAction,
     ) -> Option<&'static str> {
-        use crate::scene::model::object::GripMenuAction as A;
+        use crate::entities::object::GripMenuAction as A;
         match action {
             A::Radius => Some("New radius"),
             A::ArcLength => Some("New arc length"),
@@ -365,11 +382,11 @@ impl crate::entities::traits::Grippable for Arc {
     fn grip_menu_point_value(
         &self,
         grip_id: usize,
-        action: crate::scene::model::object::GripMenuAction,
+        action: crate::entities::object::GripMenuAction,
         point: glam::DVec3,
     ) -> Option<f64> {
-        use crate::scene::model::object::GripMenuAction as A;
-        use kernel::geom2d::{Circle as KernelCircle, Curve as KernelCurve, Vec2};
+        use crate::entities::object::GripMenuAction as A;
+        use ocs_geom::geom2d::{Circle as KernelCircle, Curve as KernelCurve, Vec2};
         if self.radius <= 1.0e-9 {
             return None;
         }
@@ -417,10 +434,10 @@ impl crate::entities::traits::Grippable for Arc {
     fn apply_grip_menu_value(
         &mut self,
         grip_id: usize,
-        action: crate::scene::model::object::GripMenuAction,
+        action: crate::entities::object::GripMenuAction,
         value: f64,
     ) {
-        use crate::scene::model::object::GripMenuAction as A;
+        use crate::entities::object::GripMenuAction as A;
         match action {
             A::Radius if value > 0.0 => self.radius = value,
             A::ArcLength if value > 0.0 && self.radius > 1e-9 => {
@@ -470,7 +487,7 @@ impl crate::entities::traits::Transformable for Arc {
     }
 }
 
-impl crate::entities::traits::MassPropsCalc for codec::entities::Arc {
+impl crate::entities::traits::MassPropsCalc for document::entities::Arc {
     fn mass_props(&self) -> crate::entities::traits::MassProps {
         let curve = crate::entities::curve::arc_curve(self);
         let area = curve.curve.chord_closed_area().unwrap_or(0.0).abs();
@@ -492,13 +509,13 @@ impl crate::entities::traits::MassPropsCalc for codec::entities::Arc {
 mod tests {
     use super::*;
     use crate::entities::traits::Grippable;
-    use crate::scene::model::object::GripMenuAction;
+    use crate::entities::object::GripMenuAction;
 
     #[test]
     fn midpoint_grip_drives_radius_and_arc_length_in_entity_plane() {
         let mut arc = Arc::default();
-        arc.center = codec::types::Vector3::new(1.0, 2.0, 3.0);
-        arc.normal = codec::types::Vector3::new(0.0, 1.0, 0.0);
+        arc.center = document::types::Vector3::new(1.0, 2.0, 3.0);
+        arc.normal = document::types::Vector3::new(0.0, 1.0, 0.0);
         arc.radius = 2.0;
         arc.start_angle = 0.0;
         arc.end_angle = std::f64::consts::FRAC_PI_2;
